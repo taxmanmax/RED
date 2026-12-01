@@ -4,6 +4,7 @@ import { AssetManager } from '../core/AssetManager';
 import type { GraphicsConfig } from '../core/GraphicsConfig';
 import type { GameLocation } from '../core/types';
 import { WorldEnvironment } from './WorldEnvironment';
+import { FLOOR_ONE_SPAWN } from './ElderwatchLayout';
 
 export interface WorldPortal {
   label: string;
@@ -26,6 +27,7 @@ export class World {
     graphics: GraphicsConfig,
     readonly location: GameLocation = 'floor1',
   ) {
+    if (location === 'floor1') this.spawn.set(FLOOR_ONE_SPAWN.x, 0, FLOOR_ONE_SPAWN.z);
     this.landmarks = location === 'floor1'
       ? [
         { name: 'Elderwatch Ruins', position: new THREE.Vector3(-15, 0, -13) },

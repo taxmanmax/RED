@@ -107,7 +107,6 @@ export class Player {
     this.health = character.attributes.health;
     this.stamina = character.attributes.stamina;
     this.mana = character.attributes.mana;
-    this.cameraManager = new CameraManager(camera);
     this.capsuleRadius = character.race === 'Dwarf' ? 0.33 : character.race === 'Elf' ? 0.36 : 0.38;
     this.capsuleHalfHeight = character.race === 'Dwarf' ? 0.37 : character.race === 'Elf' ? 0.57 : 0.52;
     const bodyHeight = this.capsuleHalfHeight + this.capsuleRadius;
@@ -122,6 +121,7 @@ export class Player {
       RAPIER.ColliderDesc.capsule(this.capsuleHalfHeight, this.capsuleRadius).setFriction(0),
       this.body,
     );
+    this.cameraManager = new CameraManager(camera, physics, this.collider.handle);
     const controller = physics.createCharacterController(0.04);
     controller.setSlideEnabled(true);
     controller.setApplyImpulsesToDynamicBodies(true);

@@ -5,6 +5,7 @@ import { AssetManager } from '../core/AssetManager';
 import type { GraphicsConfig } from '../core/GraphicsConfig';
 import type { GameLocation } from '../core/types';
 import { AmbientAudio } from './AmbientAudio';
+import { ELDERWATCH_FORT, elderwatchLocalToWorld } from './ElderwatchLayout';
 
 interface InstanceSpec {
   position: THREE.Vector3;
@@ -1477,7 +1478,8 @@ export class WorldEnvironment {
   }
 
   private isVegetationLocation(x: number, z: number, margin: number): boolean {
-    if (Math.hypot(x, z - 13) < 7 + margin) return false;
+    const spawn = this.anchors[0];
+    if (spawn && Math.hypot(x - spawn.x, z - spawn.z) < 7 + margin) return false;
     if (Math.hypot(x + 15, z + 13) < 8 + margin) return false;
     if (Math.hypot(x - 19, z + 4) < 8 + margin) return false;
     if (Math.hypot(x + 29, z - 17) < 7 + margin) return false;
@@ -1596,12 +1598,16 @@ export class WorldEnvironment {
       return;
     }
 
-    const center = new THREE.Vector3(-15, this.getSurfaceHeight(-15, -13), -13);
-    const gateYaw = Math.atan2(8, 15);
-    const up = new THREE.Vector3(0, 1, 0);
-    const localToWorld = (x: number, z: number): THREE.Vector3 => new THREE.Vector3(x, 0, z)
-      .applyAxisAngle(up, gateYaw)
-      .add(center);
+    const center = new THREE.Vector3(
+      ELDERWATCH_FORT.x,
+      this.getSurfaceHeight(ELDERWATCH_FORT.x, ELDERWATCH_FORT.z),
+      ELDERWATCH_FORT.z,
+    );
+    const gateYaw = ELDERWATCH_FORT.rotationY;
+    const localToWorld = (x: number, z: number): THREE.Vector3 => {
+      const position = elderwatchLocalToWorld(x, z);
+      return new THREE.Vector3(position.x, 0, position.z);
+    };
     const groundOffset = (x: number, z: number): number => {
       const position = localToWorld(x, z);
       return this.getSurfaceHeight(position.x, position.z) - center.y;
@@ -1634,14 +1640,14 @@ export class WorldEnvironment {
     const westTower = tower.clone(true);
     westTower.name = `${tower.name}_west`;
     fort.scene.add(westTower);
-    westTower.position.set(0, groundOffset(0, 24.8), 24.8);
+    westTower.position.set(0, groundOffset(0, ELDERWATCH_FORT.towerLocalZ), ELDERWATCH_FORT.towerLocalZ);
     westTower.traverse((object) => {
       if (object instanceof THREE.Mesh) {
         object.castShadow = true;
         object.receiveShadow = true;
       }
     });
-    placePart(tower.name, 0, -24.8);
+    placePart(tower.name, 0, -ELDERWATCH_FORT.towerLocalZ);
 
     placePart('modular_fort_01_wall_thin_straight_01', -15, 26.075, Math.PI / 2);
     placePart('modular_fort_01_wall_thin_straight_02', -15, -23.525, Math.PI / 2);
@@ -1682,10 +1688,16 @@ export class WorldEnvironment {
       const ground = this.getSurfaceHeight(position.x, position.z);
       this.addCollider(position.x, ground + 4.25, position.z, 4.2, 8.5, 12.7, gateYaw);
     }
-    for (const z of [-24.8, 24.8]) {
+    for (const z of [-ELDERWATCH_FORT.towerLocalZ, ELDERWATCH_FORT.towerLocalZ]) {
       const position = localToWorld(0, z);
       const ground = this.getSurfaceHeight(position.x, position.z);
-      this.addCylinderCollider(position.x, ground, position.z, 13.5, 7.4);
+      this.addCylinderCollider(
+        position.x,
+        ground,
+        position.z,
+        ELDERWATCH_FORT.towerHeight,
+        ELDERWATCH_FORT.towerCollisionRadius,
+      );
     }
     for (const z of [-24.8, 24.8]) {
       const position = localToWorld(-7.6, z);

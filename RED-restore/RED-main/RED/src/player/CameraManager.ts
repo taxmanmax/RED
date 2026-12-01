@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import * as RAPIER from '@dimforge/rapier3d-compat';
 
 export class CameraManager {
   mode: 'third-person' | 'first-person' = 'third-person';
@@ -7,11 +8,16 @@ export class CameraManager {
   private readonly offset = new THREE.Vector3();
   private readonly desiredPosition = new THREE.Vector3();
   private readonly lookTarget = new THREE.Vector3();
+  private readonly rayDirection = new THREE.Vector3();
   private cameraInitialized = false;
   private impactRemaining = 0;
   private impactStrength = 0;
 
-  constructor(private readonly camera: THREE.PerspectiveCamera) {}
+  constructor(
+    private readonly camera: THREE.PerspectiveCamera,
+    private readonly physics: RAPIER.World,
+    private readonly playerColliderHandle: number,
+  ) {}
 
   toggle(): void {
     this.mode = this.mode === 'third-person' ? 'first-person' : 'third-person';
@@ -53,6 +59,26 @@ export class CameraManager {
     );
     this.desiredPosition.copy(this.lookTarget).add(this.offset);
     this.desiredPosition.y += impact;
+    this.rayDirection.copy(this.desiredPosition).sub(this.lookTarget);
+    const cameraDistance = this.rayDirection.length();
+    this.rayDirection.normalize();
+    const obstruction = this.physics.queryPipeline.castRay(
+      this.physics.bodies,
+      this.physics.colliders,
+      new RAPIER.Ray(this.lookTarget, this.rayDirection),
+      cameraDistance,
+      true,
+      undefined,
+      undefined,
+      this.playerColliderHandle,
+    );
+    if (obstruction) {
+      const safeDistance = Math.max(0.25, obstruction.timeOfImpact - 0.3);
+      this.desiredPosition.copy(this.lookTarget).addScaledVector(
+        this.rayDirection,
+        Math.min(cameraDistance, safeDistance),
+      );
+    }
     if (!this.cameraInitialized) {
       this.camera.position.copy(this.desiredPosition);
       this.cameraInitialized = true;
