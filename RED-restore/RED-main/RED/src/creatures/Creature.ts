@@ -118,6 +118,10 @@ export class Creature {
         position.z,
       ),
     );
+    this.body.userData = {
+      kind: boss ? 'boss' : 'creature',
+      label: boss?.name ?? assetConfig?.label ?? `${kind} creature`,
+    };
     this.collider = physics.createCollider(
       RAPIER.ColliderDesc.capsule(this.colliderHalfHeight, this.colliderRadius).setFriction(0),
       this.body,

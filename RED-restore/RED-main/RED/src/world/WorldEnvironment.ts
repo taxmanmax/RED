@@ -496,6 +496,7 @@ export class WorldEnvironment {
     this.scene.add(terrain);
 
     const body = this.physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    body.userData = { kind: 'environment', label: 'Floor terrain trimesh' };
     this.physics.createCollider(
       RAPIER.ColliderDesc.trimesh(positions, indices).setFriction(1.1),
       body,
@@ -683,6 +684,7 @@ export class WorldEnvironment {
       const body = this.physics.createRigidBody(
         RAPIER.RigidBodyDesc.fixed().setTranslation(x, wallHeight / 2 - 3, z),
       );
+      body.userData = { kind: 'boundary', label: 'World boundary wall' };
       this.physics.createCollider(
         RAPIER.ColliderDesc.cuboid(width / 2, wallHeight / 2, depth / 2),
         body,
@@ -1686,7 +1688,16 @@ export class WorldEnvironment {
     for (const z of [-11.9, 11.9]) {
       const position = localToWorld(0, z);
       const ground = this.getSurfaceHeight(position.x, position.z);
-      this.addCollider(position.x, ground + 4.25, position.z, 4.2, 8.5, 12.7, gateYaw);
+      this.addCollider(
+        position.x,
+        ground + 4.25,
+        position.z,
+        4.2,
+        8.5,
+        12.7,
+        gateYaw,
+        `Elderwatch gate wall ${z < 0 ? 'north' : 'south'}`,
+      );
     }
     for (const z of [-ELDERWATCH_FORT.towerLocalZ, ELDERWATCH_FORT.towerLocalZ]) {
       const position = localToWorld(0, z);
@@ -1697,6 +1708,7 @@ export class WorldEnvironment {
         position.z,
         ELDERWATCH_FORT.towerHeight,
         ELDERWATCH_FORT.towerCollisionRadius,
+        z > 0 ? 'Elderwatch spawn-side tower' : 'Elderwatch far tower',
       );
     }
     for (const z of [-24.8, 24.8]) {
@@ -1874,7 +1886,7 @@ export class WorldEnvironment {
         matrix: matrix.clone(),
         color: new THREE.Color().setHSL(0.52, 0.08, 0.92 - (index % 3) * 0.025),
       });
-      this.addCollider(x, ground + height / 2, z, 2.2, height, 2);
+      this.addCollider(x, ground + height / 2, z, 2.2, height, 2, 0, `Nordic arena menhir ${index + 1}`);
     });
 
     instances.forEach((stones, index) => {
@@ -2836,6 +2848,7 @@ export class WorldEnvironment {
     height: number,
     depth: number,
     rotationY = 0,
+    label = 'WorldEnvironment obstacle',
   ): void {
     const body = this.physics.createRigidBody(
       RAPIER.RigidBodyDesc.fixed()
@@ -2847,6 +2860,7 @@ export class WorldEnvironment {
           w: Math.cos(rotationY / 2),
         }),
     );
+    body.userData = { kind: 'environment', label };
     this.physics.createCollider(
       RAPIER.ColliderDesc.cuboid(width / 2, height / 2, depth / 2),
       body,
@@ -2860,10 +2874,12 @@ export class WorldEnvironment {
     z: number,
     height: number,
     radius: number,
+    label = 'WorldEnvironment cylinder obstacle',
   ): void {
     const body = this.physics.createRigidBody(
       RAPIER.RigidBodyDesc.fixed().setTranslation(x, ground + height / 2, z),
     );
+    body.userData = { kind: 'environment', label };
     this.physics.createCollider(
       RAPIER.ColliderDesc.cylinder(height / 2, radius),
       body,
@@ -2875,6 +2891,7 @@ export class WorldEnvironment {
     const body = this.physics.createRigidBody(
       RAPIER.RigidBodyDesc.fixed().setTranslation(x, ground + 1.45 * scale, z),
     );
+    body.userData = { kind: 'environment', label: 'Forest trunk' };
     this.physics.createCollider(
       RAPIER.ColliderDesc.cylinder(1.45 * scale, 0.24 * scale),
       body,

@@ -12,6 +12,7 @@ export class CameraManager {
   private cameraInitialized = false;
   private impactRemaining = 0;
   private impactStrength = 0;
+  lastObstruction: { colliderHandle: number; label: string } | null = null;
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
@@ -49,6 +50,7 @@ export class CameraManager {
       this.camera.position.copy(this.lookTarget).y += impact;
       this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
       this.cameraInitialized = false;
+      this.lastObstruction = null;
       return;
     }
     const distance = 4.8;
@@ -72,6 +74,14 @@ export class CameraManager {
       undefined,
       this.playerColliderHandle,
     );
+    const obstacleBody = obstruction?.collider.parent()?.userData;
+    const obstacleLabel = obstacleBody && typeof obstacleBody === 'object'
+      && 'label' in obstacleBody && typeof obstacleBody.label === 'string'
+      ? obstacleBody.label
+      : 'unlabeled collider';
+    this.lastObstruction = obstruction
+      ? { colliderHandle: obstruction.collider.handle, label: obstacleLabel }
+      : null;
     if (obstruction) {
       const safeDistance = Math.max(0.25, obstruction.timeOfImpact - 0.3);
       this.desiredPosition.copy(this.lookTarget).addScaledVector(

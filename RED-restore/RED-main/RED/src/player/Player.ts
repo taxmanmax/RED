@@ -94,6 +94,20 @@ export class Player {
   private readonly spellCastDuration = 0.58;
   private dodgeRemaining = 0;
   private readonly dodgeDirection = new THREE.Vector3();
+  private readonly lastPhysicsPosition = new THREE.Vector3();
+  private readonly rapierLinearVelocity = new THREE.Vector3();
+  private readonly observedLinearVelocity = new THREE.Vector3();
+  private lastMoveInput = { x: 0, y: 0 };
+  private lastDesiredMovement = { x: 0, y: 0, z: 0 };
+  private lastComputedMovement = { x: 0, y: 0, z: 0 };
+  private lastComputedGrounded = false;
+  private lastComputedCollisions: Array<{
+    colliderHandle: number;
+    label: string;
+    toi: number;
+    normal: { x: number; y: number; z: number };
+  }> = [];
+  private movementPoseState = 'Idle';
   private elapsed = 0;
   private disposed = false;
 
@@ -101,6 +115,7 @@ export class Player {
     private readonly physics: RAPIER.World,
     private readonly camera: THREE.PerspectiveCamera,
     readonly character: CharacterData,
+    initialPosition: THREE.Vector3,
     private readonly groundHeightAt: (x: number, z: number) => number = () => 0,
     private readonly assets?: AssetManager,
   ) {
@@ -112,26 +127,28 @@ export class Player {
     const bodyHeight = this.capsuleHalfHeight + this.capsuleRadius;
     this.body = physics.createRigidBody(
       RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
-        0,
-        this.groundHeightAt(0, 13) + bodyHeight,
-        13,
+        initialPosition.x,
+        this.groundHeightAt(initialPosition.x, initialPosition.z) + bodyHeight,
+        initialPosition.z,
       ),
     );
     this.collider = physics.createCollider(
       RAPIER.ColliderDesc.capsule(this.capsuleHalfHeight, this.capsuleRadius).setFriction(0),
       this.body,
     );
+    this.body.userData = { kind: 'player', label: 'Player capsule' };
+    this.lastPhysicsPosition.copy(this.body.translation());
     this.cameraManager = new CameraManager(camera, physics, this.collider.handle);
     const controller = physics.createCharacterController(0.04);
     controller.setSlideEnabled(true);
     controller.setApplyImpulsesToDynamicBodies(true);
     this.controller = controller;
-    this.createModel();
+    this.createModel(initialPosition);
   }
 
   private readonly controller: RAPIER.KinematicCharacterController;
 
-  private createModel(): void {
+  private createModel(initialPosition: THREE.Vector3): void {
     this.visualRig = createCharacterRig(this.character.race);
     this.model.add(this.visualRig.model);
     this.captureDefaultWeaponParts(this.visualRig.model);
@@ -168,7 +185,11 @@ export class Player {
     this.firstPersonAttackTrail.visible = false;
     this.camera.add(this.firstPersonAttackTrail);
     this.createFirstPersonWeapon();
-    this.model.position.set(0, this.groundHeightAt(0, 13), 13);
+    this.model.position.set(
+      initialPosition.x,
+      this.groundHeightAt(initialPosition.x, initialPosition.z),
+      initialPosition.z,
+    );
     const equippedWeapon = this.character.equipment.find((item) => item === 'Worn sword' || getWeaponAssetConfig(item))
       ?? 'Worn sword';
     void this.equipWeapon(equippedWeapon).catch((error: unknown) => {
@@ -607,6 +628,7 @@ export class Player {
     look: { x: number; y: number },
   ): void {
     this.elapsed += delta;
+    this.lastMoveInput = { ...move };
     const position = this.body.translation();
     const forward = new THREE.Vector3(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw));
     const right = new THREE.Vector3(Math.cos(cameraYaw), 0, -Math.sin(cameraYaw));
@@ -640,8 +662,32 @@ export class Player {
       y: this.verticalSpeed * delta,
       z: direction.z * speed * delta,
     };
+    this.lastDesiredMovement = { ...desired };
     this.controller.computeColliderMovement(this.collider, desired);
     const movement = this.controller.computedMovement();
+    this.lastComputedMovement = { x: movement.x, y: movement.y, z: movement.z };
+    this.lastComputedGrounded = this.controller.computedGrounded();
+    this.lastComputedCollisions = Array.from(
+      { length: this.controller.numComputedCollisions() },
+      (_, index) => {
+        const collision = this.controller.computedCollision(index);
+        const userData = collision?.collider?.parent()?.userData;
+        const label = userData && typeof userData === 'object'
+          && 'label' in userData && typeof userData.label === 'string'
+          ? userData.label
+          : 'unlabeled collider';
+        return {
+          colliderHandle: collision?.collider?.handle ?? -1,
+          label,
+          toi: collision?.toi ?? 0,
+          normal: {
+            x: collision?.normal1.x ?? 0,
+            y: collision?.normal1.y ?? 0,
+            z: collision?.normal1.z ?? 0,
+          },
+        };
+      },
+    );
     const bodyHeight = this.capsuleHalfHeight + this.capsuleRadius;
     const nextX = position.x + movement.x;
     const nextZ = position.z + movement.z;
@@ -656,6 +702,23 @@ export class Player {
     this.blocking = this.blocking && this.stamina > 0;
     if (this.blocking) this.stamina = Math.max(0, this.stamina - delta * 7);
     const moving = direction.lengthSq() > 0.01;
+    this.movementPoseState = this.health <= 0
+      ? 'Death'
+      : this.isDodging
+        ? 'Dodge'
+        : this.blocking
+          ? 'Block'
+          : this.spellCastRemaining > 0
+            ? 'Cast'
+            : this.hitReactionRemaining > 0
+              ? 'Hit reaction'
+              : this.attackPending
+                ? this.heavyAttackPending ? 'Heavy attack' : 'Attack'
+              : !this.lastComputedGrounded && this.verticalSpeed < -0.5
+                ? 'Falling'
+                : moving
+                  ? canSprint ? 'Run' : 'Walk'
+                  : 'Idle';
     this.visualRig.update(
       delta,
       moving ? 1 : 0,
@@ -774,6 +837,81 @@ export class Player {
       Beastkin: { eye: 1.79, target: 1.05 },
     }[this.character.race];
     this.cameraManager.update(this.model, look.x, look.y, delta, 0.003, raceCameraHeight.eye, raceCameraHeight.target);
+  }
+
+  capturePostPhysics(delta: number): void {
+    const translation = this.body.translation();
+    const velocity = this.body.linvel();
+    this.rapierLinearVelocity.set(velocity.x, velocity.y, velocity.z);
+    if (delta > 0) {
+      this.observedLinearVelocity.set(
+        (translation.x - this.lastPhysicsPosition.x) / delta,
+        (translation.y - this.lastPhysicsPosition.y) / delta,
+        (translation.z - this.lastPhysicsPosition.z) / delta,
+      );
+    } else {
+      this.observedLinearVelocity.set(0, 0, 0);
+    }
+    this.lastPhysicsPosition.set(translation.x, translation.y, translation.z);
+  }
+
+  get movementDiagnostics() {
+    const translation = this.body.translation();
+    const rigidBodyVelocity = this.body.linvel();
+    this.rapierLinearVelocity.set(
+      rigidBodyVelocity.x,
+      rigidBodyVelocity.y,
+      rigidBodyVelocity.z,
+    );
+    const overlappingColliders: Array<{ handle: number; label: string; position: THREE.Vector3 }> = [];
+    this.physics.queryPipeline.intersectionsWithShape(
+      this.physics.bodies,
+      this.physics.colliders,
+      translation,
+      this.body.rotation(),
+      new RAPIER.Capsule(this.capsuleHalfHeight, this.capsuleRadius),
+      (handle) => {
+        const collider = this.physics.colliders.get(handle);
+        const userData = collider?.parent()?.userData;
+        const label = userData && typeof userData === 'object'
+          && 'label' in userData && typeof userData.label === 'string'
+          ? userData.label
+          : 'unlabeled collider';
+        const position = collider?.translation();
+        overlappingColliders.push({
+          handle,
+          label,
+          position: new THREE.Vector3(position?.x ?? 0, position?.y ?? 0, position?.z ?? 0),
+        });
+        return overlappingColliders.length < 8;
+      },
+      undefined,
+      undefined,
+      this.collider.handle,
+    );
+    return {
+      modelPosition: this.model.position.clone(),
+      bodyPosition: new THREE.Vector3(translation.x, translation.y, translation.z),
+      rapierLinearVelocity: this.rapierLinearVelocity.clone(),
+      observedLinearVelocity: this.observedLinearVelocity.clone(),
+      input: { ...this.lastMoveInput },
+      desiredMovement: { ...this.lastDesiredMovement },
+      computedMovement: { ...this.lastComputedMovement },
+      grounded: this.lastComputedGrounded,
+      colliderEnabled: this.collider.isEnabled(),
+      bodyEnabled: this.body.isEnabled(),
+      bodyType: this.body.bodyType(),
+      bodySleeping: this.body.isSleeping(),
+      movementEnabled: this.health > 0
+        && this.body.isEnabled()
+        && this.collider.isEnabled()
+        && this.movementMultiplier > 0,
+      movementMultiplier: this.movementMultiplier,
+      poseState: this.movementPoseState,
+      collisions: this.lastComputedCollisions.map((collision) => ({ ...collision, normal: { ...collision.normal } })),
+      overlaps: overlappingColliders,
+      verticalSpeed: this.verticalSpeed,
+    };
   }
 
   attackAnimation(sequence = 0, type: 'light' | 'heavy' = 'light'): AttackAnimationTiming {

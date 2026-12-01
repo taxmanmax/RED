@@ -138,7 +138,7 @@ export class Game {
       this.combatDebugPanel = document.createElement('pre');
       this.combatDebugPanel.className = 'combat-debug-panel';
       this.combatDebugPanel.hidden = true;
-      this.combatDebugPanel.textContent = 'Combat debug · press F8';
+      this.combatDebugPanel.textContent = 'Movement diagnostics · press F8';
       root.append(this.combatDebugPanel);
       window.addEventListener('keydown', this.onCombatDebugToggle);
     }
@@ -216,6 +216,7 @@ export class Game {
       this.physics,
       this.camera,
       character,
+      this.world.spawn,
       (x, z) => this.world.getSurfaceHeight(x, z),
       this.assets,
     );
@@ -355,6 +356,7 @@ export class Game {
     );
 
     this.physics.step();
+    player.capturePostPhysics(delta);
     this.updateArcaneSpell(delta, player, creatures.creatures);
     this.updatePendingAttack(delta);
     if (this.pendingBossReturn) {
@@ -697,6 +699,7 @@ export class Game {
 
   private updateCombatDebug(player: Player): void {
     if (!this.combatDebugVisible || !this.combatDebugPanel) return;
+    const movement = player.movementDiagnostics;
     const attack = this.pendingAttack;
     const active = Boolean(
       attack
@@ -716,8 +719,70 @@ export class Game {
     const hitWindow = timing
       ? `${this.lastAttackElapsed.toFixed(2)}s · ${timing.hitStart.toFixed(2)}-${timing.hitEnd.toFixed(2)}s`
       : '--';
+    const inputMagnitude = Math.hypot(movement.input.x, movement.input.y);
+    const requestedDistance = Math.hypot(movement.desiredMovement.x, movement.desiredMovement.z);
+    const computedDistance = Math.hypot(movement.computedMovement.x, movement.computedMovement.z);
+    const observedSpeed = Math.hypot(
+      movement.observedLinearVelocity.x,
+      movement.observedLinearVelocity.z,
+    );
+    const horizontalCollision = movement.collisions.find(({ normal }) => Math.hypot(normal.x, normal.z) > 0.35);
+    const diagnostic = !movement.grounded && movement.verticalSpeed < -0.5
+      ? 'PLAYER FALLING'
+      : inputMagnitude < 0.05
+        ? 'INPUT NOT RECEIVED'
+        : !this.playing || !movement.movementEnabled
+          ? 'INPUT RECEIVED BUT MOVEMENT DISABLED'
+          : requestedDistance > 0.001
+            && computedDistance < requestedDistance * 0.2
+            && horizontalCollision
+              ? 'MOVEMENT APPLIED BUT COLLISION BLOCKED'
+              : movement.grounded && observedSpeed > 0.1
+                ? 'PLAYER GROUNDED AND MOVING'
+                : requestedDistance > 0.001 && computedDistance > 0.001 && observedSpeed <= 0.1
+                  ? 'MOVEMENT REQUESTED; RAPIER POSITION NOT ADVANCING'
+                  : 'INPUT RECEIVED; MOVEMENT PENDING';
+    const boss = this.creatures?.creatures.find((creature) => creature.bossId) ?? null;
+    const collisionLines = movement.collisions.length
+      ? movement.collisions.slice(0, 4).map(({ colliderHandle, label, toi, normal }) =>
+        `  #${colliderHandle} ${label} · TOI ${toi.toFixed(3)} · normal (${normal.x.toFixed(2)}, ${normal.y.toFixed(2)}, ${normal.z.toFixed(2)})`)
+      : ['  none'];
+    const overlapLines = movement.overlaps.length
+      ? movement.overlaps.map(({ handle, label, position }) =>
+        `  #${handle} ${label} @ (${position.x.toFixed(2)}, ${position.y.toFixed(2)}, ${position.z.toFixed(2)})`)
+      : ['  none'];
+    const bodyType = movement.bodyType === RAPIER.RigidBodyType.KinematicPositionBased
+      ? 'KinematicPositionBased'
+      : movement.bodyType === RAPIER.RigidBodyType.KinematicVelocityBased
+        ? 'KinematicVelocityBased'
+        : movement.bodyType === RAPIER.RigidBodyType.Dynamic ? 'Dynamic' : 'Fixed';
+    const cameraObstruction = player.cameraManager.lastObstruction;
+    const bossBodyPosition = boss?.body.translation();
     this.combatDebugPanel.textContent = [
-      'COMBAT DEBUG · F8 hide',
+      'MOVEMENT / COMBAT DIAGNOSTICS · F8 hide',
+      `RESULT: ${diagnostic}`,
+      `Location: ${this.world.location} · playing: ${this.playing}`,
+      `Player model: (${movement.modelPosition.x.toFixed(2)}, ${movement.modelPosition.y.toFixed(2)}, ${movement.modelPosition.z.toFixed(2)})`,
+      `Player body: (${movement.bodyPosition.x.toFixed(2)}, ${movement.bodyPosition.y.toFixed(2)}, ${movement.bodyPosition.z.toFixed(2)})`,
+      `Rapier linvel: (${movement.rapierLinearVelocity.x.toFixed(2)}, ${movement.rapierLinearVelocity.y.toFixed(2)}, ${movement.rapierLinearVelocity.z.toFixed(2)})`,
+      `Observed body velocity: (${movement.observedLinearVelocity.x.toFixed(2)}, ${movement.observedLinearVelocity.y.toFixed(2)}, ${movement.observedLinearVelocity.z.toFixed(2)})`,
+      `Input (x,y): (${movement.input.x.toFixed(2)}, ${movement.input.y.toFixed(2)}) · desired Δ: (${movement.desiredMovement.x.toFixed(3)}, ${movement.desiredMovement.y.toFixed(3)}, ${movement.desiredMovement.z.toFixed(3)})`,
+      `Controller Δ: (${movement.computedMovement.x.toFixed(3)}, ${movement.computedMovement.y.toFixed(3)}, ${movement.computedMovement.z.toFixed(3)}) · horizontal requested/applied: ${requestedDistance.toFixed(3)}/${computedDistance.toFixed(3)}m`,
+      `Grounded: ${movement.grounded} · falling speed: ${movement.verticalSpeed.toFixed(2)}m/s`,
+      `Collider: ${movement.colliderEnabled ? 'enabled' : 'DISABLED'} · body: ${movement.bodyEnabled ? 'enabled' : 'DISABLED'} · ${bodyType} · sleeping: ${movement.bodySleeping}`,
+      'Translation locks: none applied (position-based descriptor defaults; no lock calls in player controller)',
+      `Movement enabled: ${movement.movementEnabled} · speed multiplier: ${movement.movementMultiplier.toFixed(2)} · movement/animation state requested: ${movement.poseState}`,
+      'Control gate: none found · Player.update runs on every gameplay frame; no boss-state movement gate.',
+      `Boss: ${boss ? `${boss.bossName} · ${boss.combatState} · phase ${boss.bossPhase}` : 'no active boss'}`,
+      `Dragon body position: ${bossBodyPosition ? `(${bossBodyPosition.x.toFixed(2)}, ${bossBodyPosition.y.toFixed(2)}, ${bossBodyPosition.z.toFixed(2)})` : 'n/a'}`,
+      `Camera: (${this.camera.position.x.toFixed(2)}, ${this.camera.position.y.toFixed(2)}, ${this.camera.position.z.toFixed(2)}) · mode ${player.cameraManager.mode}`,
+      `Camera obstruction: ${cameraObstruction ? `${cameraObstruction.label} (#${cameraObstruction.colliderHandle})` : 'none'}`,
+      `Controller collisions (${movement.collisions.length}):`,
+      ...collisionLines,
+      `Collider overlaps with player capsule (${movement.overlaps.length}):`,
+      ...overlapLines,
+      '',
+      'COMBAT',
       `State: ${state}`,
       `Hit window: ${active ? 'ACTIVE' : 'inactive'} · ${hitWindow}`,
       `Combo stage: ${this.comboWindow > 0 ? this.comboStep + 1 : 0}/3 · ${timing?.heavy ? 'heavy' : 'light'}`,
