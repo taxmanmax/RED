@@ -128,6 +128,7 @@ button { color: inherit; }
 }
 
 .hud { position: absolute; z-index: 2; inset: 0; pointer-events: none; }
+.combat-debug-panel { position: absolute; z-index: 20; top: 12px; left: 12px; max-width: min(390px, calc(100vw - 24px)); margin: 0; padding: 10px 12px; border: 1px solid rgba(159, 232, 255, .6); background: rgba(5, 12, 16, .88); color: #d7f4ff; font: 11px/1.5 ui-monospace, monospace; pointer-events: none; white-space: pre-line; }
 .hud-header { position: absolute; top: max(18px, env(safe-area-inset-top)); right: 22px; left: 22px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .player-status { width: min(330px, 36vw); padding: 12px 14px 10px; border: 1px solid rgba(215, 198, 155, .27); background: linear-gradient(135deg, rgba(12, 21, 15, .87), rgba(15, 23, 18, .7)); box-shadow: 0 8px 28px #0003; backdrop-filter: blur(8px); }
 .player-identity { display: flex; align-items: center; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid rgba(228, 219, 192, .13); }

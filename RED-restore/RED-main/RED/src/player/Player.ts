@@ -17,6 +17,7 @@ import {
 import { ElfMageRig } from '../actors/ElfMageRig';
 import { disposeActorModel } from '../actors/ActorGeometry';
 import { getWeaponAssetConfig } from './WeaponConfig';
+import type { WeaponBladePose } from '../game/SwordHitDetection';
 
 function parseRetargetedClips(value: unknown): THREE.AnimationClip[] {
   if (!value || typeof value !== 'object') throw new Error('The Knight animation library is not a JSON object.');
@@ -68,7 +69,12 @@ export class Player {
   private attackTrailMaterial!: THREE.MeshBasicMaterial;
   private firstPersonProceduralSword!: THREE.Group;
   private defaultWeaponParts: THREE.Object3D[] = [];
-  private thirdPersonWeapon: { loaded: LoadedModel; root: THREE.Group } | null = null;
+  private thirdPersonWeapon: {
+    loaded: LoadedModel;
+    root: THREE.Group;
+    bladeHilt: THREE.Vector3;
+    bladeTip: THREE.Vector3;
+  } | null = null;
   private firstPersonImportedWeapon: { loaded: LoadedModel; root: THREE.Group } | null = null;
   private weaponLoadSequence = 0;
   private weaponSocketName = 'WeaponSocket';
@@ -76,6 +82,12 @@ export class Player {
   private attackEffectRemaining = 0;
   private attackEffectDuration = 0.42;
   private attackSequence = 0;
+  private currentAttackTiming: AttackAnimationTiming = {
+    duration: 0.42,
+    hitStart: 0.1848,
+    hitEnd: 0.2248,
+    damageMultiplier: 1,
+  };
   private attackTimings: RiggedCharacterAssetConfig['attackTimings'];
   private hitReactionRemaining = 0;
   private spellCastRemaining = 0;
@@ -488,7 +500,11 @@ export class Player {
       return false;
     }
 
-    const createRoot = (loaded: LoadedModel, firstPersonView: boolean): THREE.Group => {
+    const createRoot = (loaded: LoadedModel, firstPersonView: boolean): {
+      root: THREE.Group;
+      bladeHilt: THREE.Vector3;
+      bladeTip: THREE.Vector3;
+    } => {
       const bounds = new THREE.Box3().setFromObject(loaded.scene);
       const size = bounds.getSize(new THREE.Vector3());
       const center = bounds.getCenter(new THREE.Vector3());
@@ -496,11 +512,18 @@ export class Player {
       if (!Number.isFinite(length) || length <= 0) {
         throw new Error(`Weapon "${item}" has invalid length bounds.`);
       }
+      let bladeHilt: THREE.Vector3;
+      let bladeTip: THREE.Vector3;
       if (config.lengthAxis === 'y') {
         loaded.scene.position.set(-center.x, -bounds.min.y, -center.z);
+        bladeHilt = new THREE.Vector3(center.x, bounds.min.y, center.z);
+        bladeTip = new THREE.Vector3(center.x, bounds.max.y, center.z);
       } else {
         const gripZ = config.gripEnd === 'min-z' ? bounds.min.z : bounds.max.z;
+        const tipZ = config.gripEnd === 'min-z' ? bounds.max.z : bounds.min.z;
         loaded.scene.position.set(-center.x, -center.y, -gripZ);
+        bladeHilt = new THREE.Vector3(center.x, center.y, gripZ);
+        bladeTip = new THREE.Vector3(center.x, center.y, tipZ);
       }
       const root = new THREE.Group();
       root.rotation.x = config.weaponRotationX;
@@ -508,14 +531,14 @@ export class Player {
       root.scale.setScalar((config.targetHeight * firstPersonScale) / length);
       root.position.y = config.gripOffset ?? config.targetHeight * (firstPersonView ? 0.2 : 0.16);
       root.add(loaded.scene);
-      return root;
+      return { root, bladeHilt, bladeTip };
     };
 
-    let thirdPersonRoot: THREE.Group;
-    let firstPersonRoot: THREE.Group;
+    let thirdPersonMount: ReturnType<typeof createRoot>;
+    let firstPersonMount: ReturnType<typeof createRoot>;
     try {
-      thirdPersonRoot = createRoot(thirdPerson, false);
-      firstPersonRoot = createRoot(firstPerson, true);
+      thirdPersonMount = createRoot(thirdPerson, false);
+      firstPersonMount = createRoot(firstPerson, true);
     } catch (error) {
       this.assets.releaseModel(thirdPerson.scene);
       this.assets.releaseModel(firstPerson.scene);
@@ -523,13 +546,28 @@ export class Player {
     }
 
     this.clearEquippedWeaponModels();
-    this.thirdPersonWeapon = { loaded: thirdPerson, root: thirdPersonRoot };
-    this.firstPersonImportedWeapon = { loaded: firstPerson, root: firstPersonRoot };
+    this.thirdPersonWeapon = {
+      loaded: thirdPerson,
+      root: thirdPersonMount.root,
+      bladeHilt: thirdPersonMount.bladeHilt,
+      bladeTip: thirdPersonMount.bladeTip,
+    };
+    this.firstPersonImportedWeapon = { loaded: firstPerson, root: firstPersonMount.root };
     this.mountThirdPersonWeapon(this.visualRig.model, this.weaponSocketName);
-    this.firstPersonWeapon.add(firstPersonRoot);
+    this.firstPersonWeapon.add(firstPersonMount.root);
     this.firstPersonProceduralSword.visible = false;
     this.equippedWeaponName = item;
     return true;
+  }
+
+  weaponBladePose(): WeaponBladePose | null {
+    const weapon = this.thirdPersonWeapon;
+    if (!weapon) return null;
+    weapon.loaded.scene.updateWorldMatrix(true, false);
+    return {
+      hilt: weapon.loaded.scene.localToWorld(weapon.bladeHilt.clone()),
+      tip: weapon.loaded.scene.localToWorld(weapon.bladeTip.clone()),
+    };
   }
 
   private captureDefaultWeaponParts(rig: THREE.Object3D, socketName = 'WeaponSocket'): void {
@@ -665,13 +703,23 @@ export class Player {
     }
     if (activeTrail) {
       const progress = 1 - this.attackEffectRemaining / this.attackEffectDuration;
+      const strikeStart = THREE.MathUtils.clamp(
+        this.currentAttackTiming.hitStart / this.currentAttackTiming.duration,
+        0,
+        1,
+      );
+      const strikeEnd = THREE.MathUtils.clamp(
+        this.currentAttackTiming.hitEnd / this.currentAttackTiming.duration,
+        strikeStart + Number.EPSILON,
+        1,
+      );
       let rotationX = -0.035;
       let rotationY = 0.025 + Math.sin(this.elapsed * 3.2) * movementBlend * 0.018;
       let rotationZ = 0.34;
       let weaponX = 0.36 + Math.cos(this.elapsed * 4.5) * movementBlend * 0.009;
       let weaponY = -0.34 + idleBob;
-      if (progress < 0.32) {
-        const windup = THREE.MathUtils.smoothstep(progress, 0, 0.32);
+      if (progress < strikeStart) {
+        const windup = THREE.MathUtils.smoothstep(progress, 0, strikeStart);
         if (this.attackSequence === 1) {
           rotationZ = THREE.MathUtils.lerp(0.34, -0.72, windup);
           rotationX = THREE.MathUtils.lerp(-0.035, -0.42, windup);
@@ -685,8 +733,8 @@ export class Player {
           rotationX = THREE.MathUtils.lerp(-0.035, -0.28, windup);
           weaponX = THREE.MathUtils.lerp(weaponX, 0.48, windup);
         }
-      } else if (progress < 0.7) {
-        const slash = THREE.MathUtils.smoothstep(progress, 0.32, 0.7);
+      } else if (progress < strikeEnd) {
+        const slash = THREE.MathUtils.smoothstep(progress, strikeStart, strikeEnd);
         if (this.attackSequence === 1) {
           rotationZ = THREE.MathUtils.lerp(-0.72, -1.02, slash);
           rotationX = THREE.MathUtils.lerp(-0.42, 0.38, slash);
@@ -701,7 +749,7 @@ export class Player {
           weaponX = THREE.MathUtils.lerp(0.48, 0.12, slash);
         }
       } else {
-        const recovery = THREE.MathUtils.smoothstep(progress, 0.7, 1);
+        const recovery = THREE.MathUtils.smoothstep(progress, strikeEnd, 1);
         const strikeZ = this.attackSequence === 1 ? -1.02 : this.attackSequence === 2 ? 0.48 : -0.88;
         const strikeX = this.attackSequence === 1 ? 0.38 : this.attackSequence === 2 ? 0.82 : 0.32;
         const strikeXPos = this.attackSequence === 0 ? 0.12 : this.attackSequence === 1 ? 0.05 : 0.36;
@@ -734,6 +782,12 @@ export class Player {
     this.heavyAttackPending = type === 'heavy';
     const timing = this.attackTimings?.[type]?.[this.attackSequence];
     this.attackEffectDuration = timing?.duration ?? 0.42;
+    this.currentAttackTiming = timing ?? {
+      duration: this.attackEffectDuration,
+      hitStart: this.attackEffectDuration * 0.44,
+      hitEnd: this.attackEffectDuration * 0.44 + 0.04,
+      damageMultiplier: type === 'heavy' ? 1.5 : 1,
+    };
     this.attackEffectRemaining = this.attackEffectDuration;
     this.attackTrailMaterial.color.setHex([0xffd66b, 0xff9d55, 0x9fe8ff][this.attackSequence]);
     this.attackTrail.scale.setScalar(1);
@@ -742,16 +796,15 @@ export class Player {
     this.firstPersonAttackTrail.rotation.z = -1.08;
     this.attackTrail.visible = this.cameraManager.mode !== 'first-person';
     this.firstPersonAttackTrail.visible = this.cameraManager.mode === 'first-person';
-    return timing ?? {
-      duration: this.attackEffectDuration,
-      hitStart: this.attackEffectDuration * 0.44,
-      hitEnd: this.attackEffectDuration * 0.44 + 0.04,
-      damageMultiplier: type === 'heavy' ? 1.5 : 1,
-    };
+    return this.currentAttackTiming;
   }
 
   get supportsHeavyAttack(): boolean {
     return (this.attackTimings?.heavy?.length ?? 0) > 0;
+  }
+
+  get supportsWeaponSweep(): boolean {
+    return this.visualRig instanceof GLTFCharacterRig;
   }
 
   get canStartAttack(): boolean {
@@ -766,9 +819,16 @@ export class Player {
     return this.hitReactionRemaining > 0;
   }
 
-  takeDamage(amount: number): void {
+  consumeBlockImpact(): boolean {
+    if (!this.blocking || this.stamina <= 0) return false;
+    this.stamina = Math.max(0, this.stamina - 10);
+    if (this.stamina === 0) this.blocking = false;
+    return true;
+  }
+
+  takeDamage(amount: number, blocked = this.blocking): void {
     const mitigation = Math.max(0, this.character.attributes.defense * 0.018);
-    const damage = Math.max(1, amount * (this.blocking ? 0.3 : 1) * (1 - mitigation));
+    const damage = Math.max(1, amount * (blocked ? 0.3 : 1) * (1 - mitigation));
     this.health = Math.max(0, this.health - damage);
     this.damagePending = true;
     this.hitReactionRemaining = PLAYER_CHARACTER_ASSETS[this.character.race]?.hitReactionDuration ?? 0.35;

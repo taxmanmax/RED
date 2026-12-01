@@ -60,6 +60,8 @@ export class Creature {
   private readonly controller: RAPIER.KinematicCharacterController;
   private readonly origin: THREE.Vector3;
   private readonly groundOffset: number;
+  private readonly colliderHalfHeight: number;
+  private readonly colliderRadius: number;
   private readonly bossConfig: CreatureBossConfig | null;
   private visualRig!: CreatureRig;
   private damagePending = false;
@@ -106,9 +108,9 @@ export class Creature {
     this.health = this.maxHealth;
     this.mood = kind === 'wolf' ? 'hostile' : kind === 'deer' ? 'passive' : 'territorial';
     const size = boss?.size ?? 1;
-    const halfHeight = (kind === 'bear' ? 0.42 : 0.26) * size;
-    const radius = (kind === 'bear' ? 0.42 : 0.38) * size;
-    this.groundOffset = halfHeight + radius;
+    this.colliderHalfHeight = (kind === 'bear' ? 0.42 : 0.26) * size;
+    this.colliderRadius = (kind === 'bear' ? 0.42 : 0.38) * size;
+    this.groundOffset = this.colliderHalfHeight + this.colliderRadius;
     this.body = physics.createRigidBody(
       RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
         position.x,
@@ -117,7 +119,7 @@ export class Creature {
       ),
     );
     this.collider = physics.createCollider(
-      RAPIER.ColliderDesc.capsule(halfHeight, radius).setFriction(0),
+      RAPIER.ColliderDesc.capsule(this.colliderHalfHeight, this.colliderRadius).setFriction(0),
       this.body,
     );
     this.controller = physics.createCharacterController(0.03);
@@ -163,6 +165,15 @@ export class Creature {
 
   get groundHeight(): number {
     return this.surfaceHeightAt(this.model.position.x, this.model.position.z) + this.groundOffset;
+  }
+
+  get weaponHitCapsule(): { start: THREE.Vector3; end: THREE.Vector3; radius: number } {
+    const centerY = this.model.position.y + this.groundOffset;
+    return {
+      start: new THREE.Vector3(this.model.position.x, centerY - this.colliderHalfHeight, this.model.position.z),
+      end: new THREE.Vector3(this.model.position.x, centerY + this.colliderHalfHeight, this.model.position.z),
+      radius: this.colliderRadius,
+    };
   }
 
   groundHeightAt(x: number, z: number): number {

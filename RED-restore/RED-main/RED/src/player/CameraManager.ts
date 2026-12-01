@@ -8,12 +8,19 @@ export class CameraManager {
   private readonly desiredPosition = new THREE.Vector3();
   private readonly lookTarget = new THREE.Vector3();
   private cameraInitialized = false;
+  private impactRemaining = 0;
+  private impactStrength = 0;
 
   constructor(private readonly camera: THREE.PerspectiveCamera) {}
 
   toggle(): void {
     this.mode = this.mode === 'third-person' ? 'first-person' : 'third-person';
     this.cameraInitialized = false;
+  }
+
+  triggerCombatImpact(heavy: boolean): void {
+    this.impactRemaining = 0.12;
+    this.impactStrength = Math.max(this.impactStrength, heavy ? 0.065 : 0.025);
   }
 
   update(
@@ -28,11 +35,12 @@ export class CameraManager {
     this.yaw -= lookX * sensitivity;
     this.pitch = THREE.MathUtils.clamp(this.pitch - lookY * sensitivity, -1.15, 0.65);
     player.rotation.y = this.yaw + Math.PI;
+    const impact = this.getImpactOffset(delta);
     player.visible = this.mode !== 'first-person';
     const height = this.mode === 'first-person' ? eyeHeight : targetHeight;
     this.lookTarget.set(player.position.x, player.position.y + height, player.position.z);
     if (this.mode === 'first-person') {
-      this.camera.position.copy(this.lookTarget);
+      this.camera.position.copy(this.lookTarget).y += impact;
       this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
       this.cameraInitialized = false;
       return;
@@ -44,6 +52,7 @@ export class CameraManager {
       Math.cos(this.yaw) * Math.cos(this.pitch) * distance,
     );
     this.desiredPosition.copy(this.lookTarget).add(this.offset);
+    this.desiredPosition.y += impact;
     if (!this.cameraInitialized) {
       this.camera.position.copy(this.desiredPosition);
       this.cameraInitialized = true;
@@ -52,5 +61,14 @@ export class CameraManager {
       this.camera.position.lerp(this.desiredPosition, smoothing);
     }
     this.camera.lookAt(this.lookTarget);
+  }
+
+  private getImpactOffset(delta: number): number {
+    if (this.impactRemaining <= 0) return 0;
+    const progress = 1 - this.impactRemaining / 0.12;
+    const offset = Math.sin(progress * Math.PI) * this.impactStrength;
+    this.impactRemaining = Math.max(0, this.impactRemaining - delta);
+    if (this.impactRemaining === 0) this.impactStrength = 0;
+    return offset;
   }
 }

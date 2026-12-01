@@ -18,6 +18,11 @@ import { Player } from '../player/Player';
 import { getWeaponDamageMultiplier } from '../player/WeaponConfig';
 import { World } from '../world/World';
 import { UI } from '../ui/UI';
+import {
+  clipWeaponSweepToHitWindow,
+  sweptBladeIntersectsCapsule,
+  type WeaponBladePose,
+} from './SwordHitDetection';
 
 interface HitEffect {
   points: THREE.Points;
@@ -29,11 +34,22 @@ interface HitEffect {
 }
 
 interface PendingAttack {
-  target: Creature;
   damage: number;
   sequence: number;
   heavy: boolean;
   elapsed: number;
+  hitStart: number;
+  hitEnd: number;
+  previousPose: WeaponBladePose | null;
+  useWeaponSweep: boolean;
+  legacyTarget: Creature | null;
+  legacyResolved: boolean;
+  hitCreatures: Set<Creature>;
+}
+
+interface AttackDebugTiming {
+  sequence: number;
+  heavy: boolean;
   hitStart: number;
   hitEnd: number;
 }
@@ -73,7 +89,12 @@ export class Game {
   private comboWindow = 0;
   private comboHeavy = false;
   private pendingAttack: PendingAttack | null = null;
+  private lastAttackTiming: AttackDebugTiming | null = null;
+  private lastAttackElapsed = 0;
+  private lastRegisteredHitCount = 0;
   private readonly hitEffects: HitEffect[] = [];
+  private combatDebugPanel: HTMLPreElement | null = null;
+  private combatDebugVisible = false;
   private respawnTimer = 0;
   private autoSaveTimer = 0;
   private deathTimeout = 0;
@@ -90,6 +111,12 @@ export class Game {
     }
   };
   private readonly onCanvasContextMenu = (event: MouseEvent): void => { event.preventDefault(); };
+  private readonly onCombatDebugToggle = (event: KeyboardEvent): void => {
+    if (event.code !== 'F8' || !this.playing || !this.combatDebugPanel) return;
+    event.preventDefault();
+    this.combatDebugVisible = !this.combatDebugVisible;
+    this.combatDebugPanel.hidden = !this.combatDebugVisible;
+  };
 
   constructor(private readonly canvas: HTMLCanvasElement, root: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({
@@ -107,6 +134,14 @@ export class Game {
       Math.min(this.graphics.textureAnisotropy, this.renderer.capabilities.getMaxAnisotropy()),
     );
     this.input = new InputManager(root, canvas);
+    if (import.meta.env.DEV) {
+      this.combatDebugPanel = document.createElement('pre');
+      this.combatDebugPanel.className = 'combat-debug-panel';
+      this.combatDebugPanel.hidden = true;
+      this.combatDebugPanel.textContent = 'Combat debug · press F8';
+      root.append(this.combatDebugPanel);
+      window.addEventListener('keydown', this.onCombatDebugToggle);
+    }
     this.ui = new UI(root, {
       start: (race, name) => this.startNewCharacter(race, name),
       preview: (race) => this.showMenuPreview(race),
@@ -298,7 +333,17 @@ export class Game {
       position,
       (damage, style?: DragonBossStyle) => {
         if (player.isDodging) return;
-        player.takeDamage(damage);
+        const blocked = player.consumeBlockImpact();
+        if (blocked) {
+          this.spawnHitEffect(
+            player.model.position.clone().add(new THREE.Vector3(0, 1.05, 0)),
+            0,
+            false,
+            true,
+          );
+          this.ui.toastMessage('Blocked · stamina spent.');
+        }
+        player.takeDamage(damage, blocked);
         if (style === 'ice') {
           this.frostSlowRemaining = Math.max(this.frostSlowRemaining, 2.4);
           player.movementMultiplier = 0.62;
@@ -309,6 +354,7 @@ export class Game {
       (creature) => this.rewardCreature(creature),
     );
 
+    this.physics.step();
     this.updateArcaneSpell(delta, player, creatures.creatures);
     this.updatePendingAttack(delta);
     if (this.pendingBossReturn) {
@@ -340,7 +386,6 @@ export class Game {
 
     this.discoverLandmarks();
     this.updatePrompt();
-    this.physics.step();
     const boss = creatures.creatures.find((creature) =>
       creature.bossId && creature.mood !== 'dead',
     );
@@ -373,6 +418,7 @@ export class Game {
         visualStatus: boss.visualAnimationStatus,
       } : undefined,
     });
+    this.updateCombatDebug(player);
     if (this.autoSaveTimer > 20) {
       this.autoSaveTimer = 0;
       void this.persist();
@@ -396,8 +442,38 @@ export class Game {
     this.comboWindow = 1.15;
     const timing = player.attackAnimation(sequence, heavy ? 'heavy' : 'light');
     this.attackCooldown = timing.duration + 0.08;
+    const previousPose = player.weaponBladePose();
+    const useWeaponSweep = player.supportsWeaponSweep && previousPose !== null;
+    const damage = ([16, 20, 28][sequence] + player.attributes.strength * 0.65)
+      * timing.damageMultiplier
+      * getWeaponDamageMultiplier(player.character.equipment);
+    this.lastAttackTiming = {
+      sequence,
+      heavy,
+      hitStart: timing.hitStart,
+      hitEnd: timing.hitEnd,
+    };
+    this.lastAttackElapsed = 0;
+    this.lastRegisteredHitCount = 0;
+    this.pendingAttack = {
+      damage,
+      sequence,
+      heavy,
+      elapsed: 0,
+      hitStart: timing.hitStart,
+      hitEnd: timing.hitEnd,
+      previousPose,
+      useWeaponSweep,
+      legacyTarget: useWeaponSweep ? null : this.selectLegacyMeleeTarget(),
+      legacyResolved: false,
+      hitCreatures: new Set(),
+    };
+  }
+
+  private selectLegacyMeleeTarget(): Creature | null {
+    const player = this.player!;
     const forward = new THREE.Vector3(-Math.sin(player.cameraManager.yaw), 0, -Math.cos(player.cameraManager.yaw));
-    const target = this.creatures!.creatures
+    return this.creatures!.creatures
       .filter((creature) => creature.mood !== 'dead' && creature.mood !== 'tamed')
       .map((creature) => ({ creature, offset: creature.model.position.clone().sub(player.model.position) }))
       .filter(({ creature, offset }) =>
@@ -409,23 +485,7 @@ export class Game {
         Number(Boolean(b.creature.bossId)) - Number(Boolean(a.creature.bossId))
         || a.creature.model.position.distanceTo(player.model.position)
           - b.creature.model.position.distanceTo(player.model.position),
-      )[0];
-    if (!target) {
-      this.ui.toastMessage('Miss · face a creature and strike within range.');
-      return;
-    }
-    const damage = ([16, 20, 28][sequence] + player.attributes.strength * 0.65)
-      * timing.damageMultiplier
-      * getWeaponDamageMultiplier(player.character.equipment);
-    this.pendingAttack = {
-      target: target.creature,
-      damage,
-      sequence,
-      heavy,
-      elapsed: 0,
-      hitStart: timing.hitStart,
-      hitEnd: timing.hitEnd,
-    };
+      )[0]?.creature ?? null;
   }
 
   private getMeleeHitDirection(target: Creature): THREE.Vector3 | null {
@@ -439,9 +499,10 @@ export class Game {
     if (direction.dot(forward) <= 0.2) return null;
 
     const playerPosition = player.model.position;
-    const targetPosition = target.body.translation();
+    const capsule = target.weaponHitCapsule;
+    const targetPosition = capsule.start.clone().lerp(capsule.end, 0.5);
     const origin = new THREE.Vector3(playerPosition.x, playerPosition.y + 1, playerPosition.z);
-    const destination = new THREE.Vector3(targetPosition.x, targetPosition.y, targetPosition.z);
+    const destination = targetPosition;
     const rayDirection = destination.sub(origin);
     const distance = rayDirection.length();
     if (distance <= 0) return direction;
@@ -563,37 +624,126 @@ export class Game {
       this.pendingAttack = null;
       return;
     }
-    const previousElapsed = attack.elapsed;
-    attack.elapsed += delta;
-    const reachedContactWindow = attack.elapsed >= attack.hitStart && previousElapsed <= attack.hitEnd;
-    if (!reachedContactWindow) {
-      if (attack.elapsed > attack.hitEnd) this.pendingAttack = null;
-      return;
+    const frameStart = attack.elapsed;
+    const frameEnd = frameStart + delta;
+    const currentPose = player.weaponBladePose();
+    const activeTimeOverlap = frameEnd >= attack.hitStart && frameStart <= attack.hitEnd;
+    if (attack.useWeaponSweep && currentPose) {
+      const previousPose = attack.previousPose ?? currentPose;
+      const activeSweep = clipWeaponSweepToHitWindow(
+        previousPose,
+        currentPose,
+        frameStart,
+        frameEnd,
+        attack.hitStart,
+        attack.hitEnd,
+      );
+      if (activeSweep) {
+        for (const creature of this.creatures?.creatures ?? []) {
+          if (creature.mood === 'dead' || creature.mood === 'tamed' || attack.hitCreatures.has(creature)) {
+            continue;
+          }
+          if (!sweptBladeIntersectsCapsule(activeSweep, creature.weaponHitCapsule)) continue;
+          const direction = this.getMeleeHitDirection(creature);
+          if (!direction) continue;
+
+          const firstHit = attack.hitCreatures.size === 0;
+          attack.hitCreatures.add(creature);
+          this.lastRegisteredHitCount = attack.hitCreatures.size;
+          creature.takeDamage(attack.damage, direction);
+          this.spawnHitEffect(
+            creature.model.position.clone().add(new THREE.Vector3(0, creature.height * 0.55, 0)),
+            attack.sequence,
+            attack.heavy,
+          );
+          if (firstHit) player.cameraManager.triggerCombatImpact(attack.heavy);
+          this.ui.toastMessage(
+            `${attack.heavy ? 'Heavy' : 'Light'} combo ${attack.sequence + 1}/3 · ${creature.displayName} · ${Math.ceil(attack.damage)} damage`,
+          );
+        }
+      }
+    } else if (activeTimeOverlap && !attack.legacyResolved) {
+      attack.legacyResolved = true;
+      const target = attack.legacyTarget;
+      if (target && target.mood !== 'dead' && target.mood !== 'tamed') {
+        const direction = this.getMeleeHitDirection(target);
+        if (direction) {
+          attack.hitCreatures.add(target);
+          this.lastRegisteredHitCount = attack.hitCreatures.size;
+          target.takeDamage(attack.damage, direction);
+          this.spawnHitEffect(
+            target.model.position.clone().add(new THREE.Vector3(0, target.height * 0.55, 0)),
+            attack.sequence,
+            attack.heavy,
+          );
+          if (attack.heavy) player.cameraManager.triggerCombatImpact(true);
+          this.ui.toastMessage(
+            `${attack.heavy ? 'Heavy' : 'Light'} combo ${attack.sequence + 1}/3 · ${target.displayName} · ${Math.ceil(attack.damage)} damage`,
+          );
+        }
+      }
     }
-    this.pendingAttack = null;
-    if (attack.target.mood === 'dead' || attack.target.mood === 'tamed') return;
-    const direction = this.getMeleeHitDirection(attack.target);
-    if (!direction) {
-      this.ui.toastMessage('Miss · target moved or was blocked before impact.');
-      return;
+
+    attack.elapsed = frameEnd;
+    attack.previousPose = currentPose;
+    this.lastAttackElapsed = attack.elapsed;
+    if (attack.elapsed > attack.hitEnd) {
+      if (attack.hitCreatures.size === 0) {
+        this.ui.toastMessage('Miss · the blade did not contact an enemy during its strike window.');
+      }
+      this.pendingAttack = null;
     }
-    attack.target.takeDamage(attack.damage, direction);
-    this.spawnHitEffect(
-      attack.target.model.position.clone().add(new THREE.Vector3(0, 0.78, 0)),
-      attack.sequence,
-    );
-    this.ui.toastMessage(
-      `${attack.heavy ? 'Heavy' : 'Light'} combo ${attack.sequence + 1}/3 · ${attack.target.displayName} · ${Math.ceil(attack.damage)} damage`,
-    );
   }
 
-  private spawnHitEffect(position: THREE.Vector3, sequence: number): void {
-    const count = 9;
+  private updateCombatDebug(player: Player): void {
+    if (!this.combatDebugVisible || !this.combatDebugPanel) return;
+    const attack = this.pendingAttack;
+    const active = Boolean(
+      attack
+      && attack.elapsed >= attack.hitStart
+      && attack.elapsed <= attack.hitEnd,
+    );
+    const state = player.isDodging
+      ? 'DODGING'
+      : player.blocking
+        ? 'BLOCKING'
+        : active
+          ? 'ACTIVE HIT WINDOW'
+          : attack
+            ? 'WINDUP'
+            : this.attackCooldown > 0 ? 'RECOVERY' : 'IDLE';
+    const timing = this.lastAttackTiming;
+    const hitWindow = timing
+      ? `${this.lastAttackElapsed.toFixed(2)}s · ${timing.hitStart.toFixed(2)}-${timing.hitEnd.toFixed(2)}s`
+      : '--';
+    this.combatDebugPanel.textContent = [
+      'COMBAT DEBUG · F8 hide',
+      `State: ${state}`,
+      `Hit window: ${active ? 'ACTIVE' : 'inactive'} · ${hitWindow}`,
+      `Combo stage: ${this.comboWindow > 0 ? this.comboStep + 1 : 0}/3 · ${timing?.heavy ? 'heavy' : 'light'}`,
+      `Stamina: ${player.stamina.toFixed(1)}`,
+      `Registered hits: ${this.lastRegisteredHitCount}`,
+      `Weapon sweep: ${player.weaponBladePose() ? 'hand_R blade ready' : 'waiting for equipped weapon'}`,
+    ].join('\n');
+  }
+
+  private spawnHitEffect(
+    position: THREE.Vector3,
+    sequence: number,
+    heavy = false,
+    blocked = false,
+  ): void {
+    const count = blocked || heavy ? 14 : 9;
+    const color = blocked
+      ? 0x9fe8ff
+      : heavy
+        ? 0xffe0a1
+        : sequence === 2 ? 0x9fe8ff : sequence === 1 ? 0xff9d55 : 0xffd66b;
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
     const material = new THREE.PointsMaterial({
-      color: sequence === 2 ? 0x9fe8ff : sequence === 1 ? 0xff9d55 : 0xffd66b,
-      size: sequence === 2 ? 0.2 : 0.16,
+      color,
+      size: blocked || heavy ? 0.21 : sequence === 2 ? 0.2 : 0.16,
       transparent: true,
       opacity: 0.95,
       depthWrite: false,
@@ -604,14 +754,17 @@ export class Game {
     points.frustumCulled = false;
     this.world.scene.add(points);
     const ringMaterial = new THREE.MeshBasicMaterial({
-      color: sequence === 2 ? 0x9fe8ff : sequence === 1 ? 0xff9d55 : 0xffd66b,
+      color,
       transparent: true,
       opacity: 0.9,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
     });
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.035, 6, 24), ringMaterial);
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(blocked || heavy ? 0.3 : 0.24, 0.035, 6, 24),
+      ringMaterial,
+    );
     ring.position.copy(position);
     ring.quaternion.copy(this.camera.quaternion);
     ring.frustumCulled = false;
@@ -625,7 +778,8 @@ export class Game {
         Math.sin(angle) * speed,
       );
     });
-    this.hitEffects.push({ points, material, ring, velocities, remaining: 0.32, duration: 0.32 });
+    const duration = blocked || heavy ? 0.42 : 0.32;
+    this.hitEffects.push({ points, material, ring, velocities, remaining: duration, duration });
   }
 
   private updateHitEffects(delta: number): void {
@@ -1019,6 +1173,10 @@ export class Game {
     this.disposed = true;
     window.clearTimeout(this.deathTimeout);
     window.removeEventListener('resize', this.resize);
+    if (this.combatDebugPanel) {
+      window.removeEventListener('keydown', this.onCombatDebugToggle);
+      this.combatDebugPanel.remove();
+    }
     this.canvas.removeEventListener('pointerdown', this.onCanvasPointerDown);
     this.canvas.removeEventListener('contextmenu', this.onCanvasContextMenu);
     this.renderer.setAnimationLoop(null);
