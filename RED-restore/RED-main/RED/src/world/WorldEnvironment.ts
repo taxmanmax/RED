@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { flattenArenaSurfaceHeight } from './ArenaSurface';
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import { AssetManager } from '../core/AssetManager';
 import type { GraphicsConfig } from '../core/GraphicsConfig';
@@ -222,6 +223,18 @@ export class WorldEnvironment {
   }
 
   getSurfaceHeight(x: number, z: number): number {
+    const height = this.getUnflattenedSurfaceHeight(x, z);
+    if (this.location !== 'floor1') return height;
+    if (Math.hypot(x, z + 21) >= 16) return height;
+    return flattenArenaSurfaceHeight(
+      x,
+      z,
+      height,
+      this.getUnflattenedSurfaceHeight(0, -21),
+    );
+  }
+
+  private getUnflattenedSurfaceHeight(x: number, z: number): number {
     const radius = Math.hypot(x, z);
     const foothills = Math.pow(Math.max(0, radius - 30), 1.2) * 0.09;
     const undulation = (

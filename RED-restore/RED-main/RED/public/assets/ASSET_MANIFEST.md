@@ -211,7 +211,7 @@ The `_RM` variants contain actual `root.position` movement tracks: sampled `Walk
 
 ### Knight gameplay integration
 
-The runtime subset is `public/assets/animations/quaternius/knight-combat-clips.json` (931,536 bytes). It contains retargeted animation tracks only—no Quaternius mannequin, textures, or other geometry—and is loaded only alongside the Knight. All 13 clips parse against the existing 22-bone Patch Knight rig, with 22 mapped target tracks per clip. Pelvis translation tracks are removed to prevent source root motion from moving the player outside the existing controller. The repeatable baker is `scripts/build-knight-combat-clips.mjs`; extract `UAL1.glb` and `UAL2.glb` from the supplied archive and pass both paths to that script.
+The runtime subset is `public/assets/animations/quaternius/knight-combat-clips.json` (931,536 bytes). It contains retargeted animation tracks only—no Quaternius mannequin, textures, or other geometry—and is loaded only alongside the Knight. All 13 clips parse against the existing 22-bone Patch Knight rig, with 22 mapped target tracks per clip. Pelvis translation tracks are removed to prevent source root motion from moving the player outside the existing controller. At runtime, retargeted `hand_L` quaternion tracks are rebased to the Knight's bind orientation while preserving their relative authored wrist motion; the original GLB tracks and right-hand sword socket are unchanged. The repeatable baker is `scripts/build-knight-combat-clips.mjs`; extract `UAL1.glb` and `UAL2.glb` from the supplied archive and pass both paths to that script.
 
 | Controller role | Exact authored clip(s) | Selection and timing |
 | --- | --- | --- |

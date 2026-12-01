@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { AssetManager, LoadedModel } from '../core/AssetManager';
 import type { CharacterRig } from './CharacterRig';
+import { alignRetargetedBoneToBindPose } from './AnimationRetarget';
 
 export type ActorAnimationState =
   | 'idle'
@@ -188,7 +189,10 @@ export class GLTFCharacterRig implements CharacterRig {
       throw new Error(`Root-motion correction references missing clips: ${missingRootMotionClips.join(', ')}.`);
     }
     this.animationByName = new Map<string, THREE.AnimationClip>();
-    for (const clip of [...loaded.animations, ...additionalClips]) {
+    const handLeft = this.bones.get('hand_L');
+    const preparedAdditionalClips = additionalClips.map((clip) =>
+      handLeft ? alignRetargetedBoneToBindPose(clip, 'hand_L', handLeft.quaternion) : clip);
+    for (const clip of [...loaded.animations, ...preparedAdditionalClips]) {
       if (this.animationByName.has(clip.name)) {
         throw new Error(`Duplicate character animation clip name "${clip.name}".`);
       }
