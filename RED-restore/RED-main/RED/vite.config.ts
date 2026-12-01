@@ -8,6 +8,7 @@ export default defineConfig({
       input: {
         main: 'index.html',
         knightPreview: 'knight-preview.html',
+        assetPreview: 'asset-preview.html',
       },
       output: {
         manualChunks(id) {
