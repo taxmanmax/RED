@@ -112,6 +112,7 @@ export class GLTFCharacterRig implements CharacterRig {
   private previousSprinting = false;
   private sprintTransitionRemaining = 0;
   private hitClipTimeScale = 1;
+  private attackPlaybackSpeed = 1;
   private recoilPitch = 0;
   private recoilRoll = 0;
   private disposed = false;
@@ -350,6 +351,13 @@ export class GLTFCharacterRig implements CharacterRig {
     this.hitClipTimeScale = heavy ? 1.12 : 1.9;
   }
 
+  setAttackPlaybackSpeed(speed: number): void {
+    this.attackPlaybackSpeed = THREE.MathUtils.clamp(speed, 0.5, 1.5);
+    if (this.activeAttackAction && this.activeOverlayState !== 'block') {
+      this.activeAttackAction.timeScale = this.attackPlaybackSpeed;
+    }
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -369,6 +377,7 @@ export class GLTFCharacterRig implements CharacterRig {
     if (this.activeAttackAction === action && this.activeOverlayState === state) return;
     const previous = this.activeAttackAction;
     action.reset();
+    action.timeScale = this.attackPlaybackSpeed;
     action.setLoop(THREE.LoopOnce, 1);
     action.clampWhenFinished = true;
     if (previous && previous !== action) action.crossFadeFrom(previous, 0.08, false).play();

@@ -1,11 +1,25 @@
 import type { Creature } from '../creatures/Creature';
 import { isGraphicsQuality, type GraphicsQuality } from '../core/GraphicsConfig';
-import { RACE_ATTRIBUTES, type CharacterData, type GameLocation, type Race, type TowerProgression } from '../core/types';
-import { getWeaponAssetConfig } from '../player/WeaponConfig';
+import {
+  RACE_ATTRIBUTES,
+  type CharacterClass,
+  type CharacterData,
+  type GameLocation,
+  type Race,
+  type TowerProgression,
+} from '../core/types';
+import {
+  CHARACTER_CLASSES,
+  getBusterDamageBonusPercent,
+  getDefaultWeapon,
+  getPlayableWeapons,
+  getWeaponAssetConfig,
+  type WeaponAssetConfig,
+} from '../player/WeaponConfig';
 
 export interface UIActions {
-  start: (race: Race, name: string) => void;
-  preview: (race: Race) => void;
+  start: (race: Race, name: string, characterClass: CharacterClass, weapon: string) => void;
+  preview: (race: Race, characterClass: CharacterClass, weapon: string) => void;
   continue: () => void;
   attack: () => void;
   heavyAttack: () => void;
@@ -14,6 +28,7 @@ export interface UIActions {
   spirit: () => void;
   cast: () => void;
   dodge: () => void;
+  eruption: () => void;
   camera: () => void;
   toggleInventory: () => void;
   toggleTyrannosaurusTest: () => void;
@@ -47,6 +62,8 @@ interface GameUIState {
   location: GameLocation;
   tower: TowerProgression;
   tyrannosaurusTestActive: boolean;
+  eruptionCharge: number;
+  eruptionCooldownRemaining: number;
   boss?: {
     id: string;
     name: string;
@@ -75,6 +92,8 @@ export class UI {
   private toastTimeout = 0;
   private panelCloseTimeout = 0;
   private selectedRace: Race = 'Human';
+  private selectedClass: CharacterClass = 'knight';
+  private selectedWeapon = 'Broadsword';
   private currentCharacter: CharacterData | null = null;
   private latestUpdate: GameUIState | null = null;
   private activePanel: GamePanelName | null = null;
@@ -159,7 +178,16 @@ export class UI {
           <h1>THE FORGOTTEN<br><span>VALLEY</span></h1>
           <p class="menu-copy">Beyond the old frontier, an ancient power stirs beneath the mist.</p>
           ${save ? `<button class="continue-button" data-action="continue"><span class="continue-icon">↗</span><span><small>CONTINUE YOUR JOURNEY</small><strong>${this.escape(save.name)} <i>·</i> ${this.escape(save.race)}</strong></span><span class="continue-arrow">→</span></button>` : ''}
-          <div class="section-heading"><span>01</span><span>CHOOSE YOUR HERITAGE</span><i></i></div>
+          <div class="section-heading"><span>01</span><span>CHOOSE YOUR CLASS</span><i></i></div>
+          <div class="class-grid" role="group" aria-label="Choose a playable class">
+            ${CHARACTER_CLASSES.map((characterClass) => `
+              <button type="button" class="class-card ${characterClass.id === this.selectedClass ? 'selected' : ''}" data-class="${characterClass.id}" aria-pressed="${characterClass.id === this.selectedClass}" ${characterClass.available ? '' : `disabled title="${this.escape(characterClass.unavailableReason ?? 'Unavailable')}"`}>
+                <strong>${this.escape(characterClass.name)}</strong>
+                <small>${this.escape(characterClass.subtitle)}</small>
+                ${characterClass.available ? '' : '<em>INCOMPLETE</em>'}
+              </button>`).join('')}
+          </div>
+          <div class="section-heading"><span>02</span><span>CHOOSE YOUR HERITAGE</span><i></i></div>
           <div class="race-grid" role="group" aria-label="Choose a character race">
             ${(['Human', 'Elf', 'Dwarf', 'Beastkin'] as Race[]).map((race) => `
               <button type="button" class="race-card ${race === this.selectedRace ? 'selected' : ''}" data-race="${race}" aria-pressed="${race === this.selectedRace}">
@@ -168,8 +196,11 @@ export class UI {
               </button>`).join('')}
           </div>
           <section class="race-details" id="race-details" aria-live="polite"></section>
+          <div class="section-heading"><span>03</span><span>CHOOSE YOUR WEAPON</span><i></i></div>
+          <div class="weapon-gallery" id="weapon-gallery" role="group" aria-label="Weapons available to this class"></div>
+          <section class="weapon-details" id="weapon-details" aria-live="polite"></section>
           <div class="creation-row">
-            <label class="name-field" for="character-name"><span>02</span> NAME YOUR WAYFARER
+            <label class="name-field" for="character-name"><span>04</span> NAME YOUR WAYFARER
               <input id="character-name" maxlength="20" value="Wayfarer" autocomplete="off" placeholder="Enter a name">
             </label>
             <button class="primary-button" data-action="start">Begin journey <span>→</span></button>
@@ -179,13 +210,14 @@ export class UI {
         <aside class="preview-caption" aria-live="polite">
           <span class="preview-kicker"><i></i> CHARACTER PREVIEW</span>
           <strong id="preview-race">HUMAN</strong>
-          <small>SELECT A HERITAGE TO PREVIEW</small>
+          <small id="preview-selection">KNIGHT · BROADSWORD</small>
         </aside>
       </div>
     `;
     window.clearTimeout(this.menuTransitionTimeout);
     this.menu.classList.remove('hidden', 'is-leaving');
     this.renderRaceDetails();
+    this.renderWeaponGallery();
     this.hud.classList.add('hidden');
   }
 
@@ -231,6 +263,48 @@ export class UI {
     previewRace.textContent = this.selectedRace.toUpperCase();
   }
 
+  private renderWeaponGallery(): void {
+    const gallery = this.menu.querySelector<HTMLElement>('#weapon-gallery');
+    const details = this.menu.querySelector<HTMLElement>('#weapon-details');
+    const selection = this.menu.querySelector<HTMLElement>('#preview-selection');
+    if (!gallery || !details || !selection) return;
+    const weapons = getPlayableWeapons(this.selectedClass, this.selectedRace);
+    if (!weapons.some((weapon) => weapon.displayName === this.selectedWeapon)) {
+      this.selectedWeapon = weapons[0]?.displayName ?? getDefaultWeapon(this.selectedClass, this.selectedRace);
+    }
+    gallery.innerHTML = weapons.length
+      ? weapons.map((weapon) => `
+        <button type="button" class="weapon-card ${weapon.displayName === this.selectedWeapon ? 'selected' : ''}" data-weapon="${this.escape(weapon.displayName)}" aria-pressed="${weapon.displayName === this.selectedWeapon}">
+          <img src="${this.escape(this.assetUrl(weapon.previewImage))}" alt="${this.escape(weapon.displayName)}" loading="lazy">
+          <span><strong>${this.escape(weapon.displayName)}</strong><small>${this.escape(weapon.category.toUpperCase())}</small></span>
+        </button>`).join('')
+      : '<p class="weapon-empty">No weapons are available for this class and heritage.</p>';
+    const selected = weapons.find((weapon) => weapon.displayName === this.selectedWeapon);
+    details.innerHTML = selected ? this.weaponDescription(selected) : '';
+    selection.textContent = `${this.selectedClass.toUpperCase()} · ${this.selectedWeapon.toUpperCase()}`;
+  }
+
+  private weaponDescription(weapon: WeaponAssetConfig): string {
+    return `
+      <img src="${this.escape(this.assetUrl(weapon.previewImage))}" alt="" loading="lazy">
+      <div class="weapon-description">
+        <span>${this.escape(weapon.category.toUpperCase())} · ${this.escape(weapon.animationStyle.toUpperCase())}</span>
+        <strong>${this.escape(weapon.displayName)}</strong>
+        <p>${this.escape(weapon.description)}</p>
+        <div class="weapon-stats">
+          <span>DAMAGE <b>×${weapon.damageMultiplier.toFixed(2)}</b></span>
+          <span>ATTACK SPEED <b>${weapon.attackSpeed.toFixed(2)}×</b></span>
+          <span>REACH <b>${weapon.reach.toFixed(2)}</b></span>
+          ${weapon.specialAbility ? '<span>SPECIAL <b>ERUPTION</b></span>' : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  private assetUrl(path: string): string {
+    return `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`;
+  }
+
   private handleClick(event: Event): void {
     const target = event.target as HTMLElement;
     const panelTab = target.closest<HTMLButtonElement>('[data-panel-select]');
@@ -255,22 +329,48 @@ export class UI {
     const raceButton = target.closest<HTMLButtonElement>('[data-race]');
     if (raceButton) {
       this.selectedRace = raceButton.dataset.race as Race;
+      if (this.selectedClass === 'mage' && this.selectedRace !== 'Elf') this.selectedClass = 'knight';
       this.menu.querySelectorAll<HTMLButtonElement>('.race-card').forEach((card) => {
         const selected = card === raceButton;
         card.classList.toggle('selected', selected);
         card.setAttribute('aria-pressed', String(selected));
       });
+      this.renderClassSelection();
       this.renderRaceDetails();
-      this.actions.preview(this.selectedRace);
+      this.renderWeaponGallery();
+      this.actions.preview(this.selectedRace, this.selectedClass, this.selectedWeapon);
+      return;
+    }
+    const classButton = target.closest<HTMLButtonElement>('[data-class]');
+    if (classButton && !classButton.disabled) {
+      this.selectedClass = classButton.dataset.class as CharacterClass;
+      if (this.selectedClass === 'mage') this.selectedRace = 'Elf';
+      this.menu.querySelectorAll<HTMLButtonElement>('.race-card').forEach((card) => {
+        const selected = card.dataset.race === this.selectedRace;
+        card.classList.toggle('selected', selected);
+        card.setAttribute('aria-pressed', String(selected));
+      });
+      this.renderClassSelection();
+      this.renderRaceDetails();
+      this.renderWeaponGallery();
+      this.actions.preview(this.selectedRace, this.selectedClass, this.selectedWeapon);
+      return;
+    }
+    const weaponButton = target.closest<HTMLButtonElement>('[data-weapon]');
+    if (weaponButton) {
+      this.selectedWeapon = weaponButton.dataset.weapon ?? this.selectedWeapon;
+      this.renderWeaponGallery();
+      this.actions.preview(this.selectedRace, this.selectedClass, this.selectedWeapon);
       return;
     }
     const action = target.closest<HTMLButtonElement>('[data-action]')?.dataset.action;
     switch (action) {
       case 'start': {
         const name = this.menu.querySelector<HTMLInputElement>('#character-name')?.value.trim() || 'Wayfarer';
-        this.actions.start(this.selectedRace, name);
+        this.actions.start(this.selectedRace, name, this.selectedClass, this.selectedWeapon);
         break;
       }
+
       case 'continue':
         this.actions.continue();
         break;
@@ -295,6 +395,9 @@ export class UI {
       case 'dodge':
         this.actions.dodge();
         break;
+      case 'eruption':
+        this.actions.eruption();
+        break;
       case 'camera':
         this.actions.camera();
         break;
@@ -314,6 +417,14 @@ export class UI {
         this.closePanel();
         break;
     }
+  }
+
+  private renderClassSelection(): void {
+    this.menu.querySelectorAll<HTMLButtonElement>('.class-card').forEach((card) => {
+      const selected = card.dataset.class === this.selectedClass;
+      card.classList.toggle('selected', selected);
+      card.setAttribute('aria-pressed', String(selected));
+    });
   }
 
   private handleChange(event: Event): void {
@@ -352,8 +463,14 @@ export class UI {
   }
 
   showSavedCharacter(character: CharacterData | null): void {
+    if (character) {
+      this.selectedRace = character.race;
+      this.selectedClass = character.characterClass;
+      this.selectedWeapon = character.equipment.find((item) => getWeaponAssetConfig(item))
+        ?? getDefaultWeapon(character.characterClass, character.race);
+    }
     this.renderMenu(character);
-    this.actions.preview(this.selectedRace);
+    this.actions.preview(this.selectedRace, this.selectedClass, this.selectedWeapon);
   }
 
   private renderHud(): void {
@@ -362,7 +479,7 @@ export class UI {
         <section class="player-status" aria-label="Player status">
           <div class="player-identity">
             <span class="identity-mark" aria-hidden="true">R</span>
-            <span class="identity-copy"><b id="hud-name"></b><small><span id="hud-level"></span><i>·</i><span id="hud-race"></span></small></span>
+            <span class="identity-copy"><b id="hud-name"></b><small><span id="hud-level"></span><i>·</i><span id="hud-race"></span><i>·</i><span id="hud-class"></span></small></span>
           </div>
           <div class="status-list">
             <div class="status-row"><span class="status-icon health-icon" aria-hidden="true">♥</span><span class="status-label">HEALTH</span><div class="bar"><i id="health-bar" class="health-fill"></i></div><b id="health-value"></b></div>
@@ -370,6 +487,11 @@ export class UI {
             <div class="status-row"><span class="status-icon mana-icon" aria-hidden="true">✧</span><span class="status-label">MANA</span><div class="bar"><i id="mana-bar" class="mana-fill"></i></div><b id="mana-value"></b></div>
           </div>
           <div class="xp-row"><span class="xp-label">XP</span><div class="bar"><i id="xp-bar" class="xp-fill"></i></div><b id="xp-value"></b></div>
+          <div class="buster-status hidden" id="buster-status" aria-live="polite">
+            <span id="buster-kills"></span><span id="buster-bonus"></span>
+            <div class="bar"><i id="eruption-charge-bar"></i></div>
+            <b id="eruption-charge-value"></b><small id="eruption-cooldown"></small>
+          </div>
         </section>
         <div class="hud-header-actions">
           <div class="companion-chip" id="companion-status"><span aria-hidden="true">◈</span><span>COMPANION <b id="companion-value">NONE</b></span></div>
@@ -390,6 +512,7 @@ export class UI {
         <button type="button" data-open-panel="quests"><span aria-hidden="true">◇</span><small>JOURNAL</small></button>
         <button type="button" data-open-panel="map"><span aria-hidden="true">⌖</span><small>MAP</small></button>
         <button type="button" data-open-panel="settings"><span aria-hidden="true">⚙</span><small>SETTINGS</small></button>
+        <button type="button" data-action="eruption"><span aria-hidden="true">✹</span><small>ERUPTION · T</small></button>
       </nav>
       <section id="boss-status" class="boss-status hidden" aria-live="polite">
         <div><span id="boss-name"></span><b id="boss-phase"></b></div>
@@ -398,7 +521,7 @@ export class UI {
         <small id="boss-health-value"></small>
       </section>
       <div class="interaction-prompt" id="interaction-prompt" role="status" aria-live="polite"></div>
-      <div class="desktop-hints"><span>WASD MOVE</span><span>SHIFT SPRINT</span><span>SPACE JUMP</span><span>CLICK ATTACK</span><span>F / RIGHT CLICK HEAVY</span><span>E USE</span><span>Q SPIRIT</span><span>C DODGE</span><span>R SPELL</span></div>
+      <div class="desktop-hints"><span>WASD MOVE</span><span>SHIFT SPRINT</span><span>SPACE JUMP</span><span>CLICK ATTACK</span><span>F / RIGHT CLICK HEAVY</span><span>E USE</span><span>Q SPIRIT</span><span>C DODGE</span><span>R SPELL</span><span>T ERUPTION</span></div>
       <div class="touch-controls">
         <div class="joystick" role="application" aria-label="Touch movement joystick"><span></span></div>
         <div class="touch-actions">
@@ -412,6 +535,7 @@ export class UI {
           <button type="button" data-action="heavy-attack" aria-label="Heavy attack"><span aria-hidden="true">⚔</span><small>HEAVY</small></button>
           <button type="button" data-action="interact" aria-label="Use or interact"><span aria-hidden="true">◇</span><small>USE</small></button>
           <button type="button" data-action="sprint" aria-label="Hold sprint"><span aria-hidden="true">»</span><small>RUN</small></button>
+          <button type="button" data-action="eruption" aria-label="Use ERUPTION"><span aria-hidden="true">✹</span><small>ERUPT</small></button>
         </div>
       </div>
     `;
@@ -439,6 +563,7 @@ export class UI {
     setText('#hud-name', data.character.name);
     setText('#hud-level', `LEVEL ${data.character.level}`);
     setText('#hud-race', data.character.race.toUpperCase());
+    setText('#hud-class', data.character.characterClass.toUpperCase());
     setText('#health-value', `${Math.ceil(data.health)} / ${data.character.attributes.health}`);
     setText('#stamina-value', `${Math.ceil(data.stamina)} / ${data.character.attributes.stamina}`);
     setText('#mana-value', `${Math.ceil(data.mana)} / ${data.character.attributes.mana}`);
@@ -448,6 +573,21 @@ export class UI {
     setBar('#stamina-bar', data.stamina, data.character.attributes.stamina);
     setBar('#mana-bar', data.mana, data.character.attributes.mana);
     setBar('#xp-bar', data.character.xp, xpRequired);
+    const buster = data.character.equipment
+      .map(getWeaponAssetConfig)
+      .find((weapon) => weapon?.specialAbility === 'eruption');
+    const busterStatus = this.hud.querySelector<HTMLElement>('#buster-status');
+    busterStatus?.classList.toggle('hidden', !buster);
+    if (buster) {
+      const bonus = getBusterDamageBonusPercent(data.character.busterKills);
+      setText('#buster-kills', `BUSTER · ${data.character.busterKills}/10 KILLS`);
+      setText('#buster-bonus', `+${bonus}% DAMAGE`);
+      setBar('#eruption-charge-bar', data.eruptionCharge, 100);
+      setText('#eruption-charge-value', `ERUPTION ${Math.floor(data.eruptionCharge)}%`);
+      setText('#eruption-cooldown', data.eruptionCooldownRemaining > 0
+        ? `RECOVERY ${Math.ceil(data.eruptionCooldownRemaining)}s`
+        : data.eruptionCharge >= 100 ? 'READY · T' : '');
+    }
     setText('#interaction-prompt', data.prompt);
     setText('#companion-value', data.companion
       ? `DIREWOLF · ${Math.ceil(data.companion.health)} HP · ${data.companion.companionState.toUpperCase()}`
@@ -561,9 +701,13 @@ export class UI {
     const snapshot = JSON.stringify([
       character.level,
       character.xp,
+      character.characterClass,
       character.attributes,
       character.inventory,
       character.equipment,
+      character.busterKills,
+      character.eruptionCharge,
+      character.eruptionCooldownUntil,
       character.companions,
       character.discoveredLocations,
       panelState,
@@ -581,7 +725,11 @@ export class UI {
     const itemList = (items: string[], emptyText: string, equipped: string[] = [], rowLabel = 'ITEM'): string => items.length
       ? `<div class="panel-list">${items.map((item) => `<div class="panel-list-row"><span class="panel-item-icon" aria-hidden="true">◇</span><span>${this.escape(item)}</span><small>${equipped.includes(item) ? 'EQUIPPED' : rowLabel}</small></div>`).join('')}</div>`
       : `<p class="panel-empty">${emptyText}</p>`;
-    const weaponItems = character.inventory.filter((item) => item === 'Worn sword' || getWeaponAssetConfig(item));
+    const compatibleWeapons = getPlayableWeapons(character.characterClass, character.race);
+    const weaponItems = character.inventory.filter((item) =>
+      compatibleWeapons.some((weapon) => weapon.displayName === item)
+      || (character.characterClass === 'knight' && item === 'Worn sword'),
+    );
     const content: Record<GamePanelName, string> = {
       inventory: `
         <div class="panel-intro"><span>THE WAYFARER'S PACK</span><p>Items gathered on your journey through the valley.</p></div>
@@ -600,7 +748,7 @@ export class UI {
         <p class="panel-note">Weapon choice changes the visible hand-held model and melee damage. The current combat animation is shared.</p>
       `,
       character: `
-        <div class="panel-intro"><span>LEVEL ${character.level} · ${this.escape(character.race.toUpperCase())}</span><p>${this.escape(character.name)}'s attributes and current condition.</p></div>
+        <div class="panel-intro"><span>LEVEL ${character.level} · ${this.escape(character.characterClass.toUpperCase())} · ${this.escape(character.race.toUpperCase())}</span><p>${this.escape(character.name)}'s attributes and current condition.</p></div>
         <div class="attribute-grid">
           ${([
             ['HEALTH', update?.health ?? character.attributes.health, character.attributes.health],

@@ -1,10 +1,18 @@
-import type { CharacterData } from './types';
+import type { CharacterClass, CharacterData, Race } from './types';
 import { createCharacter, normalizeTowerProgression } from './types';
+import {
+  getDefaultWeapon,
+  getPlayableWeapons,
+  isSupportedCharacterClass,
+} from '../player/WeaponConfig';
 
 const DATABASE = 'red-forgotten-valley';
 const STORE = 'saves';
 const SAVE_KEY = 'main';
-const SAVE_VERSION = 4;
+const SAVE_VERSION = 6;
+
+const RACES: readonly Race[] = ['Human', 'Elf', 'Dwarf', 'Beastkin'];
+const CLASSES: readonly CharacterClass[] = ['knight', 'mage', 'ranger', 'assassin', 'paladin'];
 
 interface SaveRecord {
   version: number;
@@ -103,9 +111,69 @@ export class SaveManager {
         };
         continue;
       }
+      if (record.version === 4) {
+        const character = record.character;
+        const race = RACES.includes(character.race) ? character.race : 'Human';
+        const requestedClass = CLASSES.includes(character.characterClass)
+          ? character.characterClass
+          : race === 'Elf' ? 'mage' : 'knight';
+        const characterClass = isSupportedCharacterClass(requestedClass, race)
+          ? requestedClass
+          : race === 'Elf' ? 'mage' : 'knight';
+        const weaponOptions = getPlayableWeapons(characterClass, race);
+        const legacyEquipment = Array.isArray(character.equipment) ? character.equipment : [];
+        const equippedWeapon = legacyEquipment.find((item) =>
+          weaponOptions.some((weapon) => weapon.displayName === item)
+          || (characterClass === 'knight' && item === 'Worn sword'),
+        ) ?? getDefaultWeapon(characterClass, race);
+        const inventory = Array.isArray(character.inventory) ? [...character.inventory] : [];
+        if (characterClass === 'mage' && !inventory.includes('Crystal Staff')) {
+          inventory.push('Crystal Staff');
+        }
+        if (!inventory.includes(equippedWeapon)) inventory.push(equippedWeapon);
+        const busterKills = Number.isFinite(character.busterKills)
+          ? Math.max(0, Math.min(10, Math.floor(character.busterKills)))
+          : 0;
+        record = {
+          ...record,
+          version: 5,
+          character: {
+            ...character,
+            race,
+            characterClass,
+            inventory,
+            equipment: [equippedWeapon],
+            busterKills,
+            eruptionCharge: 0,
+            eruptionCooldownUntil: 0,
+          },
+        };
+        continue;
+      }
+      if (record.version === 5) {
+        record = {
+          ...record,
+          version: 6,
+          character: {
+            ...record.character,
+            eruptionCharge: Number.isFinite(record.character.eruptionCharge)
+              ? Math.max(0, Math.min(100, record.character.eruptionCharge))
+              : 0,
+            eruptionCooldownUntil: Number.isFinite(record.character.eruptionCooldownUntil)
+              ? Math.max(0, record.character.eruptionCooldownUntil)
+              : 0,
+          },
+        };
+        continue;
+      }
       throw new Error(`No migration exists for save version ${record.version}.`);
     }
     let needsSave = record.version !== saved.version;
+    const normalizedCharacter = this.normalizeCharacterSelection(record.character);
+    if (JSON.stringify(normalizedCharacter) !== JSON.stringify(record.character)) {
+      record = { ...record, character: normalizedCharacter };
+      needsSave = true;
+    }
     const tower = normalizeTowerProgression(record.character.tower, 'hub');
     if (JSON.stringify(tower) !== JSON.stringify(record.character.tower)) {
       record = { ...record, character: { ...record.character, tower } };
@@ -113,6 +181,47 @@ export class SaveManager {
     }
     if (needsSave) await this.save(record.character);
     return record.character;
+  }
+
+  private normalizeCharacterSelection(character: CharacterData): CharacterData {
+    const race = RACES.includes(character.race) ? character.race : 'Human';
+    const requestedClass = CLASSES.includes(character.characterClass)
+      ? character.characterClass
+      : race === 'Elf' ? 'mage' : 'knight';
+    const characterClass = isSupportedCharacterClass(requestedClass, race)
+      ? requestedClass
+      : race === 'Elf' ? 'mage' : 'knight';
+    const weaponOptions = getPlayableWeapons(characterClass, race);
+    const priorEquipment = Array.isArray(character.equipment) ? character.equipment : [];
+    const equippedWeapon = priorEquipment.find((item) =>
+      weaponOptions.some((weapon) => weapon.displayName === item)
+      || (characterClass === 'knight' && item === 'Worn sword'),
+    ) ?? getDefaultWeapon(characterClass, race);
+    const inventory = Array.isArray(character.inventory) ? [...character.inventory] : [];
+    if (characterClass === 'mage' && !inventory.includes('Crystal Staff')) inventory.push('Crystal Staff');
+    if (!inventory.includes(equippedWeapon)) inventory.push(equippedWeapon);
+    const busterKills = Number.isFinite(character.busterKills)
+      ? Math.max(0, Math.min(10, Math.floor(character.busterKills)))
+      : 0;
+    const eruptionCharge = Number.isFinite(character.eruptionCharge)
+      ? Math.max(0, Math.min(100, character.eruptionCharge))
+      : 0;
+    const eruptionCooldownUntil = Number.isFinite(character.eruptionCooldownUntil)
+      ? Math.max(0, Math.min(Date.now() + 60_000, character.eruptionCooldownUntil))
+      : 0;
+    const equipment = priorEquipment.length === 1 && priorEquipment[0] === equippedWeapon
+      ? priorEquipment
+      : [equippedWeapon];
+    return {
+      ...character,
+      race,
+      characterClass,
+      inventory,
+      equipment,
+      busterKills,
+      eruptionCharge,
+      eruptionCooldownUntil,
+    };
   }
 
   async save(character: CharacterData): Promise<void> {

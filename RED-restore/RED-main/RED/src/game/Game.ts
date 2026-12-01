@@ -4,7 +4,13 @@ import { AssetManager } from '../core/AssetManager';
 import { getGraphicsConfig, selectGraphicsConfig, type GraphicsQuality } from '../core/GraphicsConfig';
 import { InputManager } from '../core/InputManager';
 import { SaveManager } from '../core/SaveManager';
-import { createCharacter, type CharacterData, type GameLocation, type Race } from '../core/types';
+import {
+  createCharacter,
+  type CharacterClass,
+  type CharacterData,
+  type GameLocation,
+  type Race,
+} from '../core/types';
 import { CreatureSystem } from '../creatures/CreatureSystem';
 import type { Creature } from '../creatures/Creature';
 import type { DragonBossStyle } from '../creatures/CreatureAssetConfig';
@@ -15,7 +21,12 @@ import { TYRANNOSAURUS_TEST_ASSET } from '../creatures/CreatureAssetConfig';
 import { createCharacterRig, type CharacterRig } from '../actors/CharacterRig';
 import { disposeActorModel } from '../actors/ActorGeometry';
 import { Player } from '../player/Player';
-import { getWeaponDamageMultiplier } from '../player/WeaponConfig';
+import {
+  getWeaponAttackSpeed,
+  getWeaponAssetConfig,
+  getWeaponDamageMultiplier,
+  getWeaponReachMultiplier,
+} from '../player/WeaponConfig';
 import { World } from '../world/World';
 import { UI } from '../ui/UI';
 import {
@@ -60,6 +71,28 @@ interface PendingSpell {
   damage: number;
 }
 
+interface EruptionZone {
+  position: THREE.Vector3;
+  delay: number;
+  pillar: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
+  ring: THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>;
+  damaged: Set<Creature>;
+}
+
+interface EruptionSequence {
+  player: Player;
+  elapsed: number;
+  chargeDuration: number;
+  impactAt: number | null;
+  impactDone: boolean;
+  duration: number;
+  origin: THREE.Vector3;
+  shockwave: THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>;
+  cracks: THREE.Line<THREE.BufferGeometry, THREE.LineBasicMaterial>[];
+  zones: EruptionZone[];
+  damaged: Set<Creature>;
+}
+
 export class Game {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly camera = new THREE.PerspectiveCamera(68, 1, 0.1, 400);
@@ -72,11 +105,14 @@ export class Game {
   private world!: World;
   private player: Player | null = null;
   private menuPreview: CharacterRig | null = null;
+  private menuPreviewWeapon: { loaded: Awaited<ReturnType<AssetManager['loadModel']>>; root: THREE.Group } | null = null;
+  private menuPreviewWeaponSequence = 0;
   private menuPreviewElapsed = 0;
   private menuPreviewScale = 1;
   private creatures: CreatureSystem | null = null;
   private arcaneSpells: ArcaneSpellSystem | null = null;
   private pendingSpell: PendingSpell | null = null;
+  private eruption: EruptionSequence | null = null;
   private arcaneCooldown = 0;
   private tyrannosaurusTestRig: GLTFCreatureRig | null = null;
   private savedCharacter: CharacterData | null = null;
@@ -142,8 +178,8 @@ export class Game {
       window.addEventListener('keydown', this.onCombatDebugToggle);
     }
     this.ui = new UI(root, {
-      start: (race, name) => this.startNewCharacter(race, name),
-      preview: (race) => this.showMenuPreview(race),
+      start: (race, name, characterClass, weapon) => this.startNewCharacter(race, name, characterClass, weapon),
+      preview: (race, characterClass, weapon) => this.showMenuPreview(race, characterClass, weapon),
       continue: () => this.continueCharacter(),
       attack: () => { this.input.attackPressed = true; },
       heavyAttack: () => { this.input.heavyAttackPressed = true; },
@@ -152,6 +188,7 @@ export class Game {
       spirit: () => { this.input.spiritPressed = true; },
       cast: () => { this.input.castPressed = true; },
       dodge: () => { this.input.dodgePressed = true; },
+      eruption: () => { this.input.eruptionPressed = true; },
       camera: () => { this.input.cameraPressed = true; },
       toggleInventory: () => this.toggleInventory(),
       toggleTyrannosaurusTest: () => { void this.toggleTyrannosaurusTest(); },
@@ -192,8 +229,8 @@ export class Game {
     this.renderer.setAnimationLoop(this.frame);
   }
 
-  private startNewCharacter(race: Race, name: string): void {
-    this.launchCharacter(createCharacter(race, name.slice(0, 20) || 'Wayfarer'));
+  private startNewCharacter(race: Race, name: string, characterClass: CharacterClass, weapon: string): void {
+    this.launchCharacter(createCharacter(race, name.slice(0, 20) || 'Wayfarer', characterClass, weapon));
   }
 
   private continueCharacter(): void {
@@ -250,11 +287,8 @@ export class Game {
     this.renderer.render(this.world.scene, this.camera);
   };
 
-  private showMenuPreview(race: Race): void {
-    if (this.menuPreview) {
-      this.world.scene.remove(this.menuPreview.model);
-      disposeActorModel(this.menuPreview.model);
-    }
+  private showMenuPreview(race: Race, characterClass: CharacterClass, weapon: string): void {
+    this.disposeMenuPreview();
     this.menuPreview = createCharacterRig(race);
     this.menuPreview.model.position.set(4.2, this.world.getSurfaceHeight(4.2, 8), 8);
     this.menuPreview.model.rotation.y = 0;
@@ -263,6 +297,63 @@ export class Game {
     this.menuPreviewElapsed = 0;
     this.menuPreviewScale = 0;
     this.positionMenuCamera();
+    const config = getWeaponAssetConfig(weapon);
+    if (!config || !config.compatibleClasses.includes(characterClass)) return;
+    const sequence = ++this.menuPreviewWeaponSequence;
+    void this.loadMenuPreviewWeapon(config.path, sequence, config.attachment);
+  }
+
+  private async loadMenuPreviewWeapon(
+    path: string,
+    sequence: number,
+    attachment: NonNullable<ReturnType<typeof getWeaponAssetConfig>>['attachment'],
+  ): Promise<void> {
+    try {
+      const response = await fetch(this.assets.resolveAssetUrl(path), { method: 'HEAD' });
+      if (!response.ok) throw new Error(`Could not load preview weapon: HTTP ${response.status}.`);
+      const loaded = await this.assets.loadModel(path, () => new THREE.Group());
+      if (sequence !== this.menuPreviewWeaponSequence || !this.menuPreview) {
+        this.assets.releaseModel(loaded.scene);
+        return;
+      }
+      let hasMeshes = false;
+      loaded.scene.traverse((object) => {
+        if (object instanceof THREE.Mesh) hasMeshes = true;
+      });
+      if (!hasMeshes) {
+        this.assets.releaseModel(loaded.scene);
+        throw new Error(`Preview weapon "${path}" contains no renderable meshes.`);
+      }
+      let socket = this.menuPreview.model.getObjectByName(attachment.socketName);
+      if (!socket) socket = this.menuPreview.model.getObjectByName('WeaponSocket');
+      if (!socket) {
+        this.assets.releaseModel(loaded.scene);
+        return;
+      }
+      const bounds = new THREE.Box3().setFromObject(loaded.scene);
+      const size = bounds.getSize(new THREE.Vector3());
+      const center = bounds.getCenter(new THREE.Vector3());
+      const length = attachment.lengthAxis === 'y' ? size.y : size.z;
+      if (!Number.isFinite(length) || length <= 0) {
+        this.assets.releaseModel(loaded.scene);
+        throw new Error(`Preview weapon "${path}" has invalid length bounds.`);
+      }
+      if (attachment.lengthAxis === 'y') {
+        loaded.scene.position.set(-center.x, -bounds.min.y, -center.z);
+      } else {
+        const gripZ = attachment.gripEnd === 'min-z' ? bounds.min.z : bounds.max.z;
+        loaded.scene.position.set(-center.x, -center.y, -gripZ);
+      }
+      const root = new THREE.Group();
+      root.rotation.x = attachment.weaponRotationX;
+      root.scale.setScalar(attachment.targetHeight / length);
+      root.position.y = attachment.gripOffset;
+      root.add(loaded.scene);
+      socket.add(root);
+      this.menuPreviewWeapon = { loaded, root };
+    } catch (error) {
+      console.error(`Could not load character preview weapon "${path}".`, error);
+    }
   }
 
   private updateMenuPreview(delta: number): void {
@@ -305,13 +396,13 @@ export class Game {
     this.autoSaveTimer += delta;
     const look = this.input.takeLookDelta();
     this.frostSlowRemaining = Math.max(0, this.frostSlowRemaining - delta);
-    player.movementMultiplier = this.frostSlowRemaining > 0 ? 0.62 : 1;
+    player.movementMultiplier = this.eruption ? 0 : this.frostSlowRemaining > 0 ? 0.62 : 1;
     if (this.input.cameraPressed) {
       player.cameraManager.toggle();
       this.ui.toastMessage(`Camera · ${player.cameraManager.mode}`);
     }
 
-    player.blocking = !player.isDodging && (this.blockTouch || this.input.isDown('KeyB'));
+    player.blocking = !this.eruption && !player.isDodging && (this.blockTouch || this.input.isDown('KeyB'));
     const movement = this.input.move();
     const sprinting = this.sprintTouch || this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight');
     if (this.input.dodgePressed && player.startDodge(movement, player.cameraManager.yaw)) {
@@ -363,15 +454,18 @@ export class Game {
     player.capturePostPhysics(delta);
     this.updateArcaneSpell(delta, player, creatures.creatures);
     this.updatePendingAttack(delta);
+    this.updateEruption(delta, creatures.creatures);
     if (this.input.heavyAttackPressed) this.performAttack(true);
     else if (this.input.attackPressed) this.performAttack(false);
     if (this.input.interactPressed) this.interact();
     if (this.input.spiritPressed) this.toggleSpirit();
+    if (this.input.eruptionPressed) this.startEruption();
     if (this.input.inventoryPressed) this.toggleInventory();
     this.input.attackPressed = false;
     this.input.heavyAttackPressed = false;
     this.input.interactPressed = false;
     this.input.spiritPressed = false;
+    this.input.eruptionPressed = false;
     this.input.inventoryPressed = false;
     this.input.cameraPressed = false;
 
@@ -400,6 +494,8 @@ export class Game {
       location: this.world.location,
       tower: player.character.tower,
       tyrannosaurusTestActive: this.tyrannosaurusTestRig !== null,
+      eruptionCharge: player.character.eruptionCharge,
+      eruptionCooldownRemaining: Math.max(0, (player.character.eruptionCooldownUntil - Date.now()) / 1000),
       boss: boss ? {
         id: boss.bossId ?? 'boss',
         name: boss.bossName ?? 'Boss',
@@ -418,6 +514,7 @@ export class Game {
 
   private performAttack(heavy: boolean): void {
     const player = this.player!;
+    if (this.eruption) return;
     if (!player.canStartAttack || this.attackCooldown > 0) return;
     if (heavy && !player.supportsHeavyAttack) {
       this.ui.toastMessage('Heavy attacks are available when the Knight animation set is ready.');
@@ -431,13 +528,17 @@ export class Game {
     const sequence = this.comboWindow > 0 ? (this.comboStep + 1) % 3 : 0;
     this.comboStep = sequence;
     this.comboWindow = 1.15;
-    const timing = player.attackAnimation(sequence, heavy ? 'heavy' : 'light');
+    const timing = player.attackAnimation(
+      sequence,
+      heavy ? 'heavy' : 'light',
+      getWeaponAttackSpeed(player.character.equipment),
+    );
     this.attackCooldown = timing.duration + 0.08;
     const previousPose = player.weaponBladePose();
     const useWeaponSweep = player.supportsWeaponSweep && previousPose !== null;
     const damage = ([16, 20, 28][sequence] + player.attributes.strength * 0.65)
       * timing.damageMultiplier
-      * getWeaponDamageMultiplier(player.character.equipment);
+      * getWeaponDamageMultiplier(player.character.equipment, player.character.busterKills);
     this.lastAttackTiming = {
       sequence,
       heavy,
@@ -461,6 +562,248 @@ export class Game {
     };
   }
 
+  private isBusterEquipped(player = this.player): boolean {
+    return Boolean(player?.character.equipment
+      .map(getWeaponAssetConfig)
+      .some((weapon) => weapon?.specialAbility === 'eruption'));
+  }
+
+  private addEruptionCharge(amount: number): void {
+    const player = this.player;
+    if (!player || !this.isBusterEquipped(player) || !Number.isFinite(amount) || amount <= 0) return;
+    player.character.eruptionCharge = Math.min(100, player.character.eruptionCharge + amount);
+  }
+
+  private awardBusterKill(): void {
+    const player = this.player;
+    if (!player || !this.isBusterEquipped(player)) return;
+    player.character.busterKills = Math.min(10, player.character.busterKills + 1);
+    this.addEruptionCharge(16);
+    if (player.character.busterKills === 10) this.ui.toastMessage('Buster Sword · maximum power reached.');
+    else this.ui.toastMessage(`Buster Sword · ${player.character.busterKills} kill${player.character.busterKills === 1 ? '' : 's'} · +${player.character.busterKills * 5}% damage.`);
+  }
+
+  private startEruption(): void {
+    const player = this.player;
+    if (!player || player.character.characterClass !== 'knight' || !this.isBusterEquipped(player)) {
+      this.ui.toastMessage('ERUPTION requires the Knight’s Buster Sword.');
+      return;
+    }
+    if (this.eruption) return;
+    if (player.character.eruptionCooldownUntil > Date.now()) {
+      const seconds = Math.ceil((player.character.eruptionCooldownUntil - Date.now()) / 1000);
+      this.ui.toastMessage(`ERUPTION recovering · ${seconds}s`);
+      return;
+    }
+    if (player.character.eruptionCharge < 100) {
+      this.ui.toastMessage(`ERUPTION charge · ${Math.floor(player.character.eruptionCharge)}%`);
+      return;
+    }
+    if (!player.canStartAttack || player.isDodging || player.isHitReacting) {
+      this.ui.toastMessage('ERUPTION cannot begin during another combat action.');
+      return;
+    }
+
+    const origin = player.model.position.clone();
+    origin.y = this.world.getSurfaceHeight(origin.x, origin.z) + 0.045;
+    const shockwaveMaterial = new THREE.MeshBasicMaterial({
+      color: 0xffc15d,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    const shockwave = new THREE.Mesh(new THREE.TorusGeometry(1, 0.045, 8, 64), shockwaveMaterial);
+    shockwave.rotation.x = -Math.PI / 2;
+    shockwave.position.copy(origin);
+    shockwave.scale.setScalar(0.1);
+    shockwave.visible = false;
+    this.world.scene.add(shockwave);
+
+    const crackMaterial = new THREE.LineBasicMaterial({
+      color: 0xff792e,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    const cracks: EruptionSequence['cracks'] = [];
+    for (let spoke = 0; spoke < 8; spoke++) {
+      const angle = (spoke / 8) * Math.PI * 2;
+      const points: THREE.Vector3[] = [];
+      for (let segment = 0; segment <= 4; segment++) {
+        const distance = segment * 0.62;
+        const jitter = segment === 0 || segment === 4 ? 0 : (spoke % 2 ? 0.18 : -0.18);
+        const offsetAngle = angle + jitter;
+        points.push(new THREE.Vector3(
+          origin.x + Math.cos(offsetAngle) * distance,
+          origin.y + 0.025,
+          origin.z + Math.sin(offsetAngle) * distance,
+        ));
+      }
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), crackMaterial.clone());
+      line.visible = false;
+      this.world.scene.add(line);
+      cracks.push(line);
+    }
+    crackMaterial.dispose();
+
+    const pattern = [
+      { x: 0, z: 0, delay: 0.05 },
+      { x: -1.9, z: 0, delay: 0.28 },
+      { x: 1.9, z: 0, delay: 0.36 },
+      { x: 0, z: -1.9, delay: 0.44 },
+      { x: 0, z: 1.9, delay: 0.52 },
+      { x: -2.8, z: -2.1, delay: 0.68 },
+      { x: 2.8, z: -2.1, delay: 0.8 },
+      { x: -2.8, z: 2.1, delay: 0.92 },
+      { x: 2.8, z: 2.1, delay: 1.04 },
+    ];
+    const zones: EruptionZone[] = pattern.map(({ x, z, delay }) => {
+      const position = new THREE.Vector3(
+        origin.x + x,
+        this.world.getSurfaceHeight(origin.x + x, origin.z + z),
+        origin.z + z,
+      );
+      const pillarMaterial = new THREE.MeshBasicMaterial({
+        color: 0xff6a27,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.72, 1, 12, 1), pillarMaterial);
+      pillar.position.copy(position);
+      pillar.visible = false;
+      this.world.scene.add(pillar);
+      const ringMaterial = new THREE.MeshBasicMaterial({
+        color: 0xffad48,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.9, 0.035, 6, 32), ringMaterial);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.copy(position).add(new THREE.Vector3(0, 0.035, 0));
+      ring.visible = false;
+      this.world.scene.add(ring);
+      return { position, delay, pillar, ring, damaged: new Set<Creature>() };
+    });
+
+    player.character.eruptionCharge = 0;
+    player.character.eruptionCooldownUntil = Date.now() + 30_000;
+    player.blocking = false;
+    player.movementMultiplier = 0;
+    this.pendingAttack = null;
+    this.attackCooldown = 1;
+    this.eruption = {
+      player,
+      elapsed: 0,
+      chargeDuration: 0.85,
+      impactAt: null,
+      impactDone: false,
+      duration: 4.1,
+      origin,
+      shockwave,
+      cracks,
+      zones,
+      damaged: new Set<Creature>(),
+    };
+    player.cameraManager.triggerCombatImpact(true);
+    this.ui.toastMessage('ERUPTION · the Buster Sword gathers its fire.');
+    void this.persist();
+  }
+
+  private updateEruption(delta: number, creatures: readonly Creature[]): void {
+    const eruption = this.eruption;
+    if (!eruption) return;
+    eruption.elapsed += delta;
+    if (eruption.elapsed >= eruption.chargeDuration && eruption.impactAt === null) {
+      const timing = eruption.player.attackAnimation(
+        0,
+        'heavy',
+        getWeaponAttackSpeed(eruption.player.character.equipment),
+      );
+      eruption.impactAt = eruption.elapsed + timing.hitStart;
+    }
+    if (eruption.impactAt !== null && !eruption.impactDone && eruption.elapsed >= eruption.impactAt) {
+      eruption.impactDone = true;
+      eruption.shockwave.visible = true;
+      eruption.cracks.forEach((crack) => { crack.visible = true; });
+      eruption.player.cameraManager.triggerCombatImpact(true);
+      this.ui.toastMessage('ERUPTION · the blade strikes stone.');
+    }
+
+    if (eruption.impactAt !== null) {
+      const aftermath = eruption.elapsed - eruption.impactAt;
+      const shockwaveAge = Math.max(0, aftermath);
+      eruption.shockwave.scale.setScalar(0.25 + shockwaveAge * 3.2);
+      eruption.shockwave.material.opacity = Math.max(0, 0.82 - shockwaveAge * 0.68);
+      const crackOpacity = Math.max(0, 0.72 - Math.max(0, aftermath - 0.28) * 0.36);
+      eruption.cracks.forEach((crack) => {
+        crack.material.opacity = crackOpacity;
+      });
+      for (const zone of eruption.zones) {
+        const zoneAge = aftermath - zone.delay;
+        if (zoneAge < 0) continue;
+        zone.pillar.visible = true;
+        zone.ring.visible = true;
+        const rise = THREE.MathUtils.clamp(zoneAge / 0.18, 0, 1);
+        const fade = Math.max(0, 1 - Math.max(0, zoneAge - 0.38) / 0.6);
+        zone.pillar.scale.y = Math.max(0.02, rise * 3.2);
+        zone.pillar.position.set(zone.position.x, zone.position.y + zone.pillar.scale.y * 0.5, zone.position.z);
+        zone.pillar.material.opacity = 0.82 * fade;
+        zone.ring.scale.setScalar(0.35 + rise * 0.9);
+        zone.ring.material.opacity = 0.75 * fade;
+        if (zone.damaged.size === 0) {
+          for (const creature of creatures) {
+            if (creature.mood === 'dead' || creature.mood === 'tamed' || eruption.damaged.has(creature)) continue;
+            const dx = creature.model.position.x - zone.position.x;
+            const dz = creature.model.position.z - zone.position.z;
+            if (dx * dx + dz * dz > 1.15 * 1.15) continue;
+            const direction = creature.model.position.clone().sub(zone.position).setY(0);
+            const damage = (58 + eruption.player.attributes.strength * 2)
+              * getWeaponDamageMultiplier(
+                eruption.player.character.equipment,
+                eruption.player.character.busterKills,
+              )
+              * (creature.bossId ? 0.55 : 1);
+            eruption.damaged.add(creature);
+            zone.damaged.add(creature);
+            creature.takeDamage(damage, direction);
+            this.spawnHitEffect(
+              creature.model.position.clone().add(new THREE.Vector3(0, creature.height * 0.55, 0)),
+              1,
+              true,
+            );
+          }
+        }
+      }
+    }
+    if (eruption.elapsed >= eruption.duration) this.clearEruption();
+  }
+
+  private clearEruption(): void {
+    const eruption = this.eruption;
+    if (!eruption) return;
+    this.world.scene.remove(eruption.shockwave);
+    eruption.shockwave.geometry.dispose();
+    eruption.shockwave.material.dispose();
+    for (const crack of eruption.cracks) {
+      this.world.scene.remove(crack);
+      crack.geometry.dispose();
+      crack.material.dispose();
+    }
+    for (const zone of eruption.zones) {
+      this.world.scene.remove(zone.pillar, zone.ring);
+      zone.pillar.geometry.dispose();
+      zone.pillar.material.dispose();
+      zone.ring.geometry.dispose();
+      zone.ring.material.dispose();
+    }
+    if (this.player === eruption.player) {
+      eruption.player.movementMultiplier = this.frostSlowRemaining > 0 ? 0.62 : 1;
+    }
+    this.eruption = null;
+  }
+
   private selectLegacyMeleeTarget(): Creature | null {
     const player = this.player!;
     const forward = new THREE.Vector3(-Math.sin(player.cameraManager.yaw), 0, -Math.cos(player.cameraManager.yaw));
@@ -468,7 +811,7 @@ export class Game {
       .filter((creature) => creature.mood !== 'dead' && creature.mood !== 'tamed')
       .map((creature) => ({ creature, offset: creature.model.position.clone().sub(player.model.position) }))
       .filter(({ creature, offset }) =>
-        offset.length() <= (creature.bossId ? Math.max(2.8, creature.height * 1.2) : 2.8)
+        offset.length() <= this.getMeleeRange(creature)
         && offset.normalize().dot(forward) > 0.2,
       )
       .filter(({ creature }) => this.getMeleeHitDirection(creature) !== null)
@@ -482,7 +825,7 @@ export class Game {
   private getMeleeHitDirection(target: Creature): THREE.Vector3 | null {
     const player = this.player!;
     const offset = target.model.position.clone().sub(player.model.position);
-    const range = target.bossId ? Math.max(2.8, target.height * 1.2) : 2.8;
+    const range = this.getMeleeRange(target);
     if (offset.length() > range) return null;
 
     const direction = offset.normalize();
@@ -509,6 +852,12 @@ export class Game {
       player.collider.handle,
     );
     return hit?.collider.handle === target.collider.handle ? direction : null;
+  }
+
+  private getMeleeRange(target: Creature): number {
+    const player = this.player;
+    const baseRange = target.bossId ? Math.max(2.8, target.height * 1.2) : 2.8;
+    return baseRange * (player ? getWeaponReachMultiplier(player.character.equipment) : 1);
   }
 
   private beginArcaneCast(player: Player): void {
@@ -642,6 +991,7 @@ export class Game {
           attack.hitCreatures.add(creature);
           this.lastRegisteredHitCount = attack.hitCreatures.size;
           creature.takeDamage(attack.damage, direction);
+          this.addEruptionCharge(6);
           this.spawnHitEffect(
             creature.model.position.clone().add(new THREE.Vector3(0, creature.height * 0.55, 0)),
             attack.sequence,
@@ -662,6 +1012,7 @@ export class Game {
           attack.hitCreatures.add(target);
           this.lastRegisteredHitCount = attack.hitCreatures.size;
           target.takeDamage(attack.damage, direction);
+          this.addEruptionCharge(6);
           this.spawnHitEffect(
             target.model.position.clone().add(new THREE.Vector3(0, target.height * 0.55, 0)),
             attack.sequence,
@@ -941,6 +1292,7 @@ export class Game {
       item = 'Bear claw';
       experience = 55;
     }
+    this.awardBusterKill();
     const mesh = new THREE.Mesh(
       new THREE.OctahedronGeometry(0.24, 0),
       new THREE.MeshStandardMaterial({ color: 0xd5b76d, emissive: 0x594321, emissiveIntensity: 0.8, roughness: 0.45 }),
@@ -959,6 +1311,7 @@ export class Game {
     const player = this.player;
     const character = player?.character;
     if (!character || !creature.bossId || character.tower.defeatedBosses.includes(creature.bossId)) return;
+    this.awardBusterKill();
     character.tower.defeatedBosses.push(creature.bossId);
     const defeatedDragon = DRAGON_BOSSES.find(({ id }) => id === creature.bossId);
     if (defeatedDragon && defeatedDragon.floor < DRAGON_BOSSES.length) {
@@ -1095,6 +1448,11 @@ export class Game {
       this.ui.toastMessage('That weapon is not in your pack.');
       return;
     }
+    const config = getWeaponAssetConfig(item);
+    if (config && !config.compatibleClasses.includes(player.character.characterClass)) {
+      this.ui.toastMessage(`${item} is not compatible with this class.`);
+      return;
+    }
     try {
       const equipped = await player.equipWeapon(item);
       if (!equipped || this.player !== player) return;
@@ -1181,6 +1539,7 @@ export class Game {
   }
 
   private disposeActors(): void {
+    this.clearEruption();
     this.clearTyrannosaurusTest();
     this.cancelPendingSpell();
     if (this.player) {
@@ -1207,9 +1566,16 @@ export class Game {
   }
 
   private disposeMenuPreview(): void {
-    if (!this.menuPreview) return;
-    this.world.scene.remove(this.menuPreview.model);
-    disposeActorModel(this.menuPreview.model);
+    this.menuPreviewWeaponSequence++;
+    if (this.menuPreviewWeapon) {
+      this.menuPreviewWeapon.root.removeFromParent();
+      this.assets.releaseModel(this.menuPreviewWeapon.loaded.scene);
+      this.menuPreviewWeapon = null;
+    }
+    if (this.menuPreview) {
+      this.world.scene.remove(this.menuPreview.model);
+      disposeActorModel(this.menuPreview.model);
+    }
     this.menuPreview = null;
   }
 

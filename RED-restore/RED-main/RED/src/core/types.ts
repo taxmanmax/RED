@@ -1,4 +1,5 @@
 export type Race = 'Human' | 'Elf' | 'Dwarf' | 'Beastkin';
+export type CharacterClass = 'knight' | 'mage' | 'ranger' | 'assassin' | 'paladin';
 export type CreatureKind = 'wolf' | 'deer' | 'bear';
 export type CreatureMood = 'hostile' | 'passive' | 'territorial' | 'tamed' | 'dead';
 export type GameLocation = 'hub' | 'floor1' | 'floor2' | 'floor3' | 'floor4';
@@ -22,11 +23,15 @@ export interface Attributes {
 export interface CharacterData {
   name: string;
   race: Race;
+  characterClass: CharacterClass;
   level: number;
   xp: number;
   attributes: Attributes;
   inventory: string[];
   equipment: string[];
+  busterKills: number;
+  eruptionCharge: number;
+  eruptionCooldownUntil: number;
   companions: number;
   discoveredLocations: string[];
   tower: TowerProgression;
@@ -85,17 +90,37 @@ export const RACE_ATTRIBUTES: Record<Race, Attributes> = {
   Beastkin: { health: 105, stamina: 125, mana: 90, strength: 12, agility: 15, intelligence: 8, defense: 9 },
 };
 
-export function createCharacter(race: Race, name: string): CharacterData {
+export function createCharacter(
+  race: Race,
+  name: string,
+  characterClass: CharacterClass = race === 'Elf' ? 'mage' : 'knight',
+  weapon?: string,
+): CharacterData {
   const inventory = ['Worn sword', 'Broadsword', 'Dagger', 'Valley herb'];
   if (race === 'Elf') inventory.push('Crystal Staff');
+  const defaultWeapon = characterClass === 'mage'
+    ? 'Crystal Staff'
+    : characterClass === 'assassin'
+      ? 'Dagger'
+      : characterClass === 'paladin'
+        ? 'Ornate Sword'
+        : characterClass === 'ranger'
+          ? 'Black Archer Bow'
+          : race === 'Human' ? 'Broadsword' : 'Worn sword';
+  const selectedWeapon = weapon ?? defaultWeapon;
+  if (!inventory.includes(selectedWeapon)) inventory.push(selectedWeapon);
   return {
     name,
     race,
+    characterClass,
     level: 1,
     xp: 0,
     attributes: { ...RACE_ATTRIBUTES[race] },
     inventory,
-    equipment: race === 'Human' ? ['Broadsword'] : race === 'Elf' ? ['Crystal Staff'] : ['Worn sword'],
+    equipment: [selectedWeapon],
+    busterKills: 0,
+    eruptionCharge: 0,
+    eruptionCooldownUntil: 0,
     companions: 0,
     discoveredLocations: ['Forgotten Valley'],
     tower: createTowerProgression(),

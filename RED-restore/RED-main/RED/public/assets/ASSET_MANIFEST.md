@@ -10,6 +10,7 @@ The game uses external GLB models alongside procedural Three.js character and cr
 | Stone Fire Pit (1K GLTF, albedo, normal, ARM maps) | Poly Haven | Sebastian Platen | CC0 1.0; attribution not required | https://polyhaven.com/a/stone_fire_pit | `environment/architecture/stone_fire_pit/` |
 | Tyrannosaurus rex (rigged) | Blend Swap | dancg | CC BY 3.0; attribution required | https://www.blendswap.com/blends/view/73732 | `monsters/enemies/tyrannosaurus.glb` |
 | Weapons - Medieval Pack 1 (Broadsword, Ornate Sword, Dagger, Bow, Staff) | Blend Swap | Smeagain | CC BY 3.0; attribution required | https://www.blendswap.com/blends/view/73738 | `weapons/medieval-pack-1/broadsword.glb`, `weapons/medieval-pack-1/ornate-sword.glb`, `weapons/medieval-pack-1/dagger.glb`, `weapons/medieval-pack-1/bow-preview.glb`, `weapons/medieval-pack-1/staff-preview.glb` |
+| Dark Fantasy Boss Weapons (26 static weapon models) | Noobozkurt itch.io pack; model credits in archive README | Stuffin3D | CC0 1.0; commercial use and redistribution permitted; AI-generated disclosure in archive README | https://noobozkurt.itch.io/free-dark-fantasy-weapons-3d | Selected GLBs: `weapons/dark-fantasy/absolute-shadow-sword.glb`, `weapons/dark-fantasy/colossal-rusted-greatsword.glb`; license: `weapons/dark-fantasy/LICENSE-CC0.txt`. Remaining models are inventoried from the local archive and are not copied into public assets. |
 
 The Ancient Wolf preview/gameplay GLB is sourced from Blend Swap #24800 and is marked CC BY-NC 3.0. Its bundled license requires author credit, but does not state the author's name; keep it local-only until that attribution is verified. Its supplied clips are Wolf_creep_cycle, Wolf_Idle_, Wolf_Run_Cycle_, Wolf_seat_, and Wolf_Walk_cycle_; the bite pose is a small game-authored additive skeletal movement, not an included clip. The Knight preview has no verified source/license. Neither is cleared for distribution.
 
@@ -273,3 +274,47 @@ The inventory below is read from the four GLBs inside the supplied archive. Each
 - **FAIL / deferred:** Ranger, Assassin, and Paladin are not current selectable classes; Dwarf and Beastkin still have procedural models because no candidate met the licensing, quality, and rigging checks. Backward dodge, authored dodge clips for the other rigs, turns, and parry remain unavailable. MotionSmith redistribution remains excluded due unverified rights.
 
 Build and track-binding checks are not visual approval. Inspect the integrated clips and gameplay behavior in a browser before claiming the sword visibly swings, movement blends naturally, or damage matches actual contact.
+
+## Dark Fantasy Boss Weapons pack audit and integration
+
+The supplied `free-dark-fantasy-weapons-3d-glb.zip` was inspected in place; the 519 MB archive is not copied into public game assets. Its README identifies 26 models from Stuffin3D, describes them as CC0 1.0, and discloses AI-assisted image-to-3D generation. Each model is a static prop (one mesh, one PBR material, no skeleton or animation clips), with embedded textures and no external texture files. The dimensions below are source-space POSITION accessor bounds in X×Y×Z order before runtime transforms; they are not character-scale measurements. The two integrated files retain their original geometry and material/texture payloads.
+
+| Model / exact archive filename | Category | Vertices / triangles | Source bounds (m-like GLB units) | Materials / embedded images | Class compatibility and implementation |
+| --- | --- | ---: | --- | --- | --- |
+| Void Greatsword — `void-shadow-greatsword.glb` | Greatsword | 20,521 / 29,578 | 0.685×1.600×1.591 | 1 PBR / 3 | Not integrated; no combat class or behavior assigned. |
+| Absolute Shadow Sword — `absolute-shadow-sword.glb` | Sword | 20,479 / 29,714 | 0.454×1.083×1.100 | 1 PBR / 3 | Knight selectable one-handed sword; uses shared sword combat and existing Knight clips. No asset-authored animations. |
+| Cursed Claymore — `cursed-claymore.glb` | Claymore | 20,593 / 29,910 | 0.766×1.500×0.119 | 1 PBR / 4 | Not integrated; no verified two-handed combat behavior. |
+| Chaos Katana — `chaos-katana.glb` | Katana | 21,442 / 29,992 | 1.000×0.969×0.197 | 1 PBR / 3 | Not integrated; no Assassin/katana combat style assigned. |
+| Great Scythe of Darkness — `shadow-reaper-scythe.glb` | Scythe | 22,341 / 29,958 | 1.625×2.000×0.191 | 1 PBR / 3 | Not integrated; no scythe combat behavior assigned. |
+| Corrupted Greatsword — `corrupted-greatsword.glb` | Greatsword | 20,221 / 28,730 | 0.716×1.565×1.600 | 1 PBR / 3 | Not integrated; no verified two-handed combat behavior. |
+| Black Knight Halberd — `dark-knight-halberd.glb` | Halberd | 20,633 / 29,918 | 1.349×2.200×0.184 | 1 PBR / 3 | Not integrated; no polearm combat behavior assigned. |
+| Moonlight Greatsword — `moonlight-greatsword.glb` | Greatsword | 20,236 / 29,990 | 1.490×1.600×0.125 | 1 PBR / 3 | Not integrated; no verified two-handed combat behavior. |
+| Death Goddess Blade — `death-goddess-blade.glb` | Blade | 22,549 / 29,892 | 0.563×0.144×1.600 | 1 PBR / 3 | Not integrated; no compatible combat style assigned. |
+| Divine Lightning Lance — `divine-lightning-spear.glb` | Spear | 21,420 / 29,994 | 0.141×2.200×1.086 | 1 PBR / 4 | Not integrated; no polearm combat behavior assigned. |
+| Holy War Halberd — `holy-war-halberd.glb` | Halberd | 22,925 / 29,918 | 1.153×2.200×0.225 | 1 PBR / 3 | Not integrated; no polearm combat behavior assigned. |
+| Crimson Shadow Greatsword — `crimson-shadow-greatsword.glb` | Greatsword | 20,727 / 29,706 | 0.708×1.600×1.600 | 1 PBR / 3 | Not integrated; no verified two-handed combat behavior. |
+| Colossal Boss Greatsword — `colossal-rusted-greatsword.glb` | Greatsword | 20,591 / 29,966 | 1.031×2.182×2.200 | 1 PBR / 3 | Knight Buster Sword; configured hand attachment, Buster damage stacks, and ERUPTION. Existing Knight sword animations are reused; two-handed grip, clipping, and in-game contact have not been visually verified. |
+| Boss War Hammer — `boss-war-hammer.glb` | War hammer | 26,493 / 29,229 | 0.494×1.100×0.759 | 1 PBR / 3 | Not integrated; no hammer combat behavior assigned. |
+| Giants' Warhammer — `giants-stone-hammer.glb` | War hammer | 25,752 / 29,890 | 1.144×1.800×1.161 | 1 PBR / 3 | Not integrated; no hammer combat behavior assigned. |
+| Giant Stone Club — `giant-stone-club.glb` | Club | 23,040 / 29,597 | 0.445×1.299×1.300 | 1 PBR / 3 | Not integrated; no club combat behavior assigned. |
+| Inquisitor's Mace — `inquisitor-mace.glb` | Mace | 20,470 / 29,992 | 0.375×0.113×0.800 | 1 PBR / 3 | Not integrated; no mace combat behavior assigned. |
+| Rusty Estoc — `rusted-estoc.glb` | Estoc | 21,023 / 29,922 | 1.094×1.100×0.141 | 1 PBR / 3 | Not integrated; no thrust combat behavior assigned. |
+| Winged Crow Spear — `crow-wing-lance.glb` | Spear / lance | 24,989 / 29,976 | 1.892×2.200×0.259 | 1 PBR / 3 | Not integrated; no polearm combat behavior assigned. |
+| Tomb Lord's Greatsword — `tomb-lord-sword.glb` | Greatsword | 21,198 / 29,908 | 0.614×1.599×1.600 | 1 PBR / 3 | Not integrated; no verified two-handed combat behavior. |
+| Exile Sword — `exile-sword.glb` | Sword | 21,086 / 29,271 | 0.485×1.070×1.100 | 1 PBR / 3 | Not integrated; no combat class assigned. |
+| Cracked Exile Blade — `cracked-exile-blade.glb` | Blade | 21,009 / 29,984 | 0.122×1.300×1.213 | 1 PBR / 3 | Not integrated; no combat class assigned. |
+| Chaos Glaive — `chaos-glaive.glb` | Glaive | 20,243 / 29,958 | 2.160×2.200×0.176 | 1 PBR / 3 | Not integrated; no polearm combat behavior assigned. |
+| Dungeon Boss Halberd — `dungeon-boss-halberd.glb` | Halberd | 22,874 / 29,984 | 1.410×2.400×0.305 | 1 PBR / 3 | Not integrated; no polearm combat behavior assigned. |
+| Black Archer Bow — `black-archer-bow.glb` | Bow | 22,464 / 30,000 | 0.122×1.687×1.800 | 1 PBR / 3 | Not integrated; preview-only archive model; ranged combat, arrows, and Ranger rig are absent. |
+| Fallen Black Knight Shield — `fallen-black-knight-shield.glb` | Shield | 22,647 / 28,349 | 0.721×0.750×0.391 | 1 PBR / 3 | Not integrated; no off-hand shield attachment or shield combat behavior assigned. |
+
+### Selected model and weapon system limitations
+
+- The user-selected `absolute-shadow-sword.glb` is present and preserved as a conventional Knight sword. Its bounds are much narrower than a broad greatsword silhouette, so it was not silently substituted for the requested Buster Sword. `colossal-rusted-greatsword.glb` was selected as the closer available greatsword; no extra pack models were extracted.
+- Integrated pack files are 8.36 MB and 11.76 MB. All other 24 source models remain only in the user-provided archive. Two GLBs and the CC0 license are copied into public assets; the archive itself is not part of gameplay/build output.
+- Seven PNG thumbnails are generated from the actual GLB meshes and materials: `absolute-shadow-sword.png`, `buster-colossal-rusted.png`, `broadsword.png`, `ornate-sword.png`, `dagger.png`, `crystal-staff.png`, and `bow-preview.png`. Images are 256 px and load independently from full-resolution gameplay models.
+- The selectable character-class data distinguishes race/heritage from class. Knight and Elf Mage have functional entries; Ranger, Assassin, and Paladin are displayed as incomplete and cannot be selected because no suitable role-specific character rigs or required combat behaviors are integrated. The bow is not presented as playable.
+- Weapon attack damage, attack speed, reach scaling, equipment attachment, preview rendering, and save validation are configured. The Buster's sword models are static props, not rigged animations. Its game uses existing Knight attack clips; no verified two-handed grip, overhead slam, weapon-specific block/dodge alignment, or browser-tested collision has been established.
+- ERUPTION is a code-driven staged area effect using the Knight's existing heavy-attack clip at impact. It has a dedicated persistent charge (earned through Buster hits and kills), 30-second cooldown, once-per-enemy damage cap per cast, reduced boss damage, and no invulnerability. The charge, impact ring/cracks, and staggered fire pillars are procedural effects—not authored animation or a custom audio/heat-distortion asset. The overhead sword raise and cinematic sound/heat-distortion requirements are not implemented.
+- Version 6 save migration retains existing selections/progression, adds class and Buster fields, clamps invalid stack/charge values, and rejects unavailable or incompatible class/weapon combinations. Buster kills and charge are retained across floor transitions and save/load; a new character starts at zero.
+- **Verified:** archive inventory/GLB metadata and CC0 notice; generated image files; TypeScript check and production build. **Not browser-tested:** class selection, image rendering on GitHub Pages base paths, GLB attachment/grip, attack timing, damage/kill uniqueness, HUD, save/load, ERUPTION timing/zones, and visual fidelity. Browser inspection is required before claiming gameplay or presentation acceptance.

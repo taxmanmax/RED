@@ -240,7 +240,12 @@ export class Player {
     }
 
     const previousRig = this.visualRig;
-    this.weaponSocketName = 'ElfWeaponSocket';
+    const equippedConfig = this.equippedWeaponName
+      ? getWeaponAssetConfig(this.equippedWeaponName)
+      : null;
+    this.weaponSocketName = equippedConfig?.attachment.socketName === 'hand_R'
+      ? 'hand_R'
+      : 'ElfWeaponSocket';
     this.attackTrail.removeFromParent();
     mageRig.weaponSocket.add(this.attackTrail);
     this.model.remove(previousRig.model);
@@ -253,7 +258,8 @@ export class Player {
   }
 
   get canCastArcane(): boolean {
-    return this.character.race === 'Elf'
+    return this.character.characterClass === 'mage'
+      && this.character.race === 'Elf'
       && this.equippedWeaponName === 'Crystal Staff'
       && this.thirdPersonWeapon !== null
       && this.firstPersonImportedWeapon !== null;
@@ -520,12 +526,14 @@ export class Player {
   async equipWeapon(item: string): Promise<boolean> {
     const config = getWeaponAssetConfig(item);
     if (!config) {
-      if (item !== 'Worn sword') return false;
+      if (item !== 'Worn sword' || this.character.characterClass !== 'knight') return false;
       this.weaponLoadSequence++;
       this.clearEquippedWeaponModels();
       this.equippedWeaponName = item;
       return true;
     }
+    if (!config.compatibleClasses.includes(this.character.characterClass)
+      || (this.character.characterClass === 'mage' && this.character.race !== 'Elf')) return false;
     if (!this.assets) return false;
     if (item === this.equippedWeaponName) return true;
 
@@ -565,28 +573,29 @@ export class Player {
       const bounds = new THREE.Box3().setFromObject(loaded.scene);
       const size = bounds.getSize(new THREE.Vector3());
       const center = bounds.getCenter(new THREE.Vector3());
-      const length = config.lengthAxis === 'y' ? size.y : size.z;
+      const { attachment } = config;
+      const length = attachment.lengthAxis === 'y' ? size.y : size.z;
       if (!Number.isFinite(length) || length <= 0) {
         throw new Error(`Weapon "${item}" has invalid length bounds.`);
       }
       let bladeHilt: THREE.Vector3;
       let bladeTip: THREE.Vector3;
-      if (config.lengthAxis === 'y') {
+      if (attachment.lengthAxis === 'y') {
         loaded.scene.position.set(-center.x, -bounds.min.y, -center.z);
         bladeHilt = new THREE.Vector3(center.x, bounds.min.y, center.z);
         bladeTip = new THREE.Vector3(center.x, bounds.max.y, center.z);
       } else {
-        const gripZ = config.gripEnd === 'min-z' ? bounds.min.z : bounds.max.z;
-        const tipZ = config.gripEnd === 'min-z' ? bounds.max.z : bounds.min.z;
+        const gripZ = attachment.gripEnd === 'min-z' ? bounds.min.z : bounds.max.z;
+        const tipZ = attachment.gripEnd === 'min-z' ? bounds.max.z : bounds.min.z;
         loaded.scene.position.set(-center.x, -center.y, -gripZ);
         bladeHilt = new THREE.Vector3(center.x, center.y, gripZ);
         bladeTip = new THREE.Vector3(center.x, center.y, tipZ);
       }
       const root = new THREE.Group();
-      root.rotation.x = config.weaponRotationX;
-      const firstPersonScale = firstPersonView ? config.firstPersonScale ?? 1 : 1;
-      root.scale.setScalar((config.targetHeight * firstPersonScale) / length);
-      root.position.y = config.gripOffset ?? config.targetHeight * (firstPersonView ? 0.2 : 0.16);
+      root.rotation.x = attachment.weaponRotationX;
+      const firstPersonScale = firstPersonView ? attachment.firstPersonScale : 1;
+      root.scale.setScalar((attachment.targetHeight * firstPersonScale) / length);
+      root.position.y = attachment.gripOffset;
       root.add(loaded.scene);
       return { root, bladeHilt, bladeTip };
     };
@@ -610,6 +619,7 @@ export class Player {
       bladeTip: thirdPersonMount.bladeTip,
     };
     this.firstPersonImportedWeapon = { loaded: firstPerson, root: firstPersonMount.root };
+    this.weaponSocketName = config.attachment.socketName;
     this.mountThirdPersonWeapon(this.visualRig.model, this.weaponSocketName);
     this.firstPersonWeapon.add(firstPersonMount.root);
     this.firstPersonProceduralSword.visible = false;
@@ -963,12 +973,24 @@ export class Player {
     };
   }
 
-  attackAnimation(sequence = 0, type: 'light' | 'heavy' = 'light'): AttackAnimationTiming {
+  attackAnimation(
+    sequence = 0,
+    type: 'light' | 'heavy' = 'light',
+    playbackSpeed = 1,
+  ): AttackAnimationTiming {
     this.attackSequence = sequence % 3;
     this.attackPending = true;
     this.heavyAttackPending = type === 'heavy';
-    const timing = this.attackTimings?.[type]?.[this.attackSequence];
-    this.attackEffectDuration = timing?.duration ?? 0.42;
+    const speed = THREE.MathUtils.clamp(playbackSpeed, 0.5, 1.5);
+    if (this.visualRig instanceof GLTFCharacterRig) this.visualRig.setAttackPlaybackSpeed(speed);
+    const sourceTiming = this.attackTimings?.[type]?.[this.attackSequence];
+    const timing = sourceTiming ? {
+      ...sourceTiming,
+      duration: sourceTiming.duration / speed,
+      hitStart: sourceTiming.hitStart / speed,
+      hitEnd: sourceTiming.hitEnd / speed,
+    } : undefined;
+    this.attackEffectDuration = timing?.duration ?? 0.42 / speed;
     this.currentAttackTiming = timing ?? {
       duration: this.attackEffectDuration,
       hitStart: this.attackEffectDuration * 0.44,
