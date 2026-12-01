@@ -17,6 +17,7 @@ import {
 import { ElfMageRig } from '../actors/ElfMageRig';
 import { disposeActorModel } from '../actors/ActorGeometry';
 import { getWeaponAssetConfig } from './WeaponConfig';
+import { calculateHitReactionPose } from './HitReaction';
 import type { WeaponBladePose } from '../game/SwordHitDetection';
 
 function parseRetargetedClips(value: unknown): THREE.AnimationClip[] {
@@ -60,6 +61,7 @@ export class Player {
   private attackPending = false;
   private heavyAttackPending = false;
   private damagePending = false;
+  private hitStopRemaining = 0;
   private readonly capsuleRadius: number;
   private readonly capsuleHalfHeight: number;
   private visualRig!: CharacterRig;
@@ -142,6 +144,7 @@ export class Player {
     const controller = physics.createCharacterController(0.04);
     controller.setSlideEnabled(true);
     controller.setApplyImpulsesToDynamicBodies(true);
+    controller.enableAutostep(0.23, 0.28, true);
     this.controller = controller;
     this.createModel(initialPosition);
   }
@@ -720,7 +723,7 @@ export class Player {
                   ? canSprint ? 'Run' : 'Walk'
                   : 'Idle';
     this.visualRig.update(
-      delta,
+      this.hitStopRemaining > 0 ? delta * 0.12 : delta,
       moving ? 1 : 0,
       canSprint,
       this.attackPending,
@@ -740,6 +743,7 @@ export class Player {
     this.dodgeRemaining = Math.max(0, this.dodgeRemaining - delta);
     this.attackEffectRemaining = Math.max(0, this.attackEffectRemaining - delta);
     this.hitReactionRemaining = Math.max(0, this.hitReactionRemaining - delta);
+    this.hitStopRemaining = Math.max(0, this.hitStopRemaining - delta);
     const activeTrail = this.attackEffectRemaining > 0;
     const firstPerson = this.cameraManager.mode === 'first-person';
     this.firstPersonWeapon.visible = firstPerson;
@@ -964,12 +968,39 @@ export class Player {
     return true;
   }
 
-  takeDamage(amount: number, blocked = this.blocking): void {
+  takeDamage(
+    amount: number,
+    blocked = this.blocking,
+    sourcePosition?: THREE.Vector3,
+    heavy = false,
+  ): void {
     const mitigation = Math.max(0, this.character.attributes.defense * 0.018);
     const damage = Math.max(1, amount * (blocked ? 0.3 : 1) * (1 - mitigation));
     this.health = Math.max(0, this.health - damage);
-    this.damagePending = true;
-    this.hitReactionRemaining = PLAYER_CHARACTER_ASSETS[this.character.race]?.hitReactionDuration ?? 0.35;
+    this.damagePending = !blocked;
+    this.cameraManager.triggerCombatImpact(heavy && !blocked);
+    if (!blocked) {
+      const sourceDirection = sourcePosition
+        ? sourcePosition.clone().sub(this.model.position).setY(0).applyAxisAngle(
+          new THREE.Vector3(0, 1, 0),
+          -this.model.rotation.y,
+        ).normalize()
+        : new THREE.Vector3(0, 0, 1);
+      if (sourceDirection.lengthSq() < 0.001) sourceDirection.set(0, 0, 1);
+      const reaction = calculateHitReactionPose(sourceDirection, heavy);
+      this.hitReactionRemaining = reaction.duration;
+      this.hitStopRemaining = heavy ? 0.045 : 0;
+      if (this.visualRig instanceof GLTFCharacterRig) {
+        this.visualRig.triggerHitReaction(reaction.pitch, reaction.roll, heavy);
+      } else {
+        this.hitReactionRemaining = Math.min(
+          reaction.duration,
+          PLAYER_CHARACTER_ASSETS[this.character.race]?.hitReactionDuration ?? reaction.duration,
+        );
+      }
+    } else {
+      this.hitReactionRemaining = 0;
+    }
   }
 
   restore(position = new THREE.Vector3(0, 0, 13)): void {
@@ -980,6 +1011,7 @@ export class Player {
     this.model.rotation.z = 0;
     this.attackEffectRemaining = 0;
     this.hitReactionRemaining = 0;
+    this.hitStopRemaining = 0;
     this.attackTrail.visible = false;
     this.firstPersonAttackTrail.visible = false;
   }

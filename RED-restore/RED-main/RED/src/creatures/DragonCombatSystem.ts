@@ -5,8 +5,10 @@ import type { DragonBossStyle } from './CreatureAssetConfig';
 interface Projectile {
   group: THREE.Group;
   velocity: THREE.Vector3;
+  sourcePosition: THREE.Vector3;
   style: DragonBossStyle;
   damage: number;
+  heavy: boolean;
   age: number;
   maximumAge: number;
 }
@@ -18,6 +20,7 @@ interface Breath {
   elapsed: number;
   style: DragonBossStyle;
   damage: number;
+  heavy: boolean;
   material: THREE.MeshBasicMaterial;
 }
 
@@ -25,7 +28,9 @@ interface GroundZone {
   group: THREE.Group;
   position: THREE.Vector3;
   style: DragonBossStyle;
+  sourcePosition: THREE.Vector3;
   damage: number;
+  heavy: boolean;
   elapsed: number;
   nextDamage: number;
   radius: number;
@@ -68,7 +73,12 @@ export class DragonCombatSystem {
   update(
     delta: number,
     playerPosition: THREE.Vector3,
-    damagePlayer: (damage: number, style: DragonBossStyle) => void,
+    damagePlayer: (
+      damage: number,
+      style: DragonBossStyle,
+      sourcePosition?: THREE.Vector3,
+      heavy?: boolean,
+    ) => void,
     companionPosition: THREE.Vector3 | null,
     damageCompanion: (damage: number) => void,
   ): void {
@@ -81,7 +91,7 @@ export class DragonCombatSystem {
       projectile.group.rotation.x += delta * 3.2;
       if (projectile.group.position.distanceTo(playerPosition) < 1.25) {
         this.createImpact(projectile.group.position, projectile.style);
-        damagePlayer(projectile.damage, projectile.style);
+        damagePlayer(projectile.damage, projectile.style, projectile.sourcePosition, projectile.heavy);
         this.removeProjectile(index);
       } else if (companionPosition && projectile.group.position.distanceTo(companionPosition) < 1.25) {
         this.createImpact(projectile.group.position, projectile.style);
@@ -110,7 +120,7 @@ export class DragonCombatSystem {
       breath.material.opacity = 0.6 * (1 - progress);
       if (breath.elapsed >= 0.62) {
         if (this.distanceToSegment(playerPosition, breath.start, breath.end) < 2.1) {
-          damagePlayer(breath.damage, breath.style);
+          damagePlayer(breath.damage, breath.style, breath.start, breath.heavy);
         }
         if (companionPosition && this.distanceToSegment(companionPosition, breath.start, breath.end) < 2.1) {
           damageCompanion(breath.damage);
@@ -130,7 +140,7 @@ export class DragonCombatSystem {
       if (zone.elapsed >= zone.nextDamage) {
         const playerHit = playerPosition.distanceTo(zone.position) < zone.radius;
         const companionHit = companionPosition !== null && companionPosition.distanceTo(zone.position) < zone.radius;
-        if (playerHit) damagePlayer(zone.damage, zone.style);
+        if (playerHit) damagePlayer(zone.damage, zone.style, zone.sourcePosition, zone.heavy);
         if (companionHit) damageCompanion(zone.damage);
         zone.nextDamage = zone.style === 'fire' ? zone.elapsed + 0.8 : Number.POSITIVE_INFINITY;
         if ((playerHit || companionHit) && zone.style !== 'fire') this.createImpact(zone.position, zone.style);
@@ -212,8 +222,10 @@ export class DragonCombatSystem {
     this.projectiles.push({
       group,
       velocity: direction.multiplyScalar(13.5),
+      sourcePosition: attack.origin.clone(),
       style: attack.style,
       damage: attack.damage,
+      heavy: attack.heavy,
       age: 0,
       maximumAge: Math.max(0.5, attack.origin.distanceTo(attack.target) / 13.5),
     });
@@ -245,6 +257,7 @@ export class DragonCombatSystem {
       elapsed: 0,
       style: attack.style,
       damage: attack.damage,
+      heavy: attack.heavy,
       material,
     });
   }
@@ -275,7 +288,9 @@ export class DragonCombatSystem {
       group,
       position,
       style: attack.style,
+      sourcePosition: attack.origin.clone(),
       damage: attack.damage * 0.78,
+      heavy: attack.heavy,
       elapsed: 0,
       nextDamage: 0.85,
       radius: 4.1,

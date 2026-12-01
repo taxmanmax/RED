@@ -82,7 +82,12 @@ export class CreatureSystem {
   update(
     delta: number,
     playerPosition: THREE.Vector3,
-    damagePlayer: (damage: number, style?: DragonBossStyle) => void,
+    damagePlayer: (
+      damage: number,
+      style?: DragonBossStyle,
+      sourcePosition?: THREE.Vector3,
+      heavy?: boolean,
+    ) => void,
     reward: (creature: Creature) => void,
   ): void {
     this.spiritCooldown = Math.max(0, this.spiritCooldown - delta);
@@ -103,7 +108,8 @@ export class CreatureSystem {
       : null;
     for (const creature of this.creatures) {
       creature.update(delta, playerPosition, {
-        damagePlayer: (damage, style) => damagePlayer(damage, style),
+        damagePlayer: (damage, style, sourcePosition, heavy) =>
+          damagePlayer(damage, style, sourcePosition, heavy),
         damageCompanion: (damage) => {
           if (creature.bossId && this.companion && this.companion.mood !== 'dead') {
             this.companion.takeDamage(damage);

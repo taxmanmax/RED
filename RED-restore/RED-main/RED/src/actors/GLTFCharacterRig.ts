@@ -101,6 +101,7 @@ export class GLTFCharacterRig implements CharacterRig {
   private readonly animationByName: Map<string, THREE.AnimationClip>;
   private readonly bones = new Map<string, THREE.Bone>();
   private readonly attackActions = new Map<'attack' | 'heavyAttack' | 'block', THREE.AnimationAction[]>();
+  private readonly reactionPivot = new THREE.Group();
   private activeAction: THREE.AnimationAction | null = null;
   private activeAttackAction: THREE.AnimationAction | null = null;
   private activeOverlayState: 'attack' | 'heavyAttack' | 'block' | null = null;
@@ -108,6 +109,9 @@ export class GLTFCharacterRig implements CharacterRig {
   private locomotionState: ActorAnimationState = 'idle';
   private previousSprinting = false;
   private sprintTransitionRemaining = 0;
+  private hitClipTimeScale = 1;
+  private recoilPitch = 0;
+  private recoilRoll = 0;
   private disposed = false;
 
   constructor(
@@ -169,7 +173,8 @@ export class GLTFCharacterRig implements CharacterRig {
     const scale = config.targetHeight / sourceHeight;
     this.model.scale.setScalar(scale);
     loaded.scene.position.y = (config.groundOffset ?? 0) / scale - bounds.min.y;
-    this.model.add(loaded.scene);
+    this.model.add(this.reactionPivot);
+    this.reactionPivot.add(loaded.scene);
     this.mixer = new THREE.AnimationMixer(loaded.scene);
     const inPlaceRootMotionClips = new Set(config.inPlaceRootMotionClips ?? []);
     const rootBoneNames = new Set([...bones].map((bone) => bone.name));
@@ -320,6 +325,16 @@ export class GLTFCharacterRig implements CharacterRig {
 
     if (!this.activeTransient) this.playLoop(this.locomotionState);
     this.mixer.update(delta);
+    this.reactionPivot.rotation.x = THREE.MathUtils.damp(this.reactionPivot.rotation.x, this.recoilPitch, 12, delta);
+    this.reactionPivot.rotation.z = THREE.MathUtils.damp(this.reactionPivot.rotation.z, this.recoilRoll, 12, delta);
+    this.recoilPitch = THREE.MathUtils.damp(this.recoilPitch, 0, 7, delta);
+    this.recoilRoll = THREE.MathUtils.damp(this.recoilRoll, 0, 7, delta);
+  }
+
+  triggerHitReaction(pitch: number, roll: number, heavy: boolean): void {
+    this.recoilPitch = pitch;
+    this.recoilRoll = roll;
+    this.hitClipTimeScale = heavy ? 1.12 : 1.9;
   }
 
   dispose(): void {
@@ -360,9 +375,11 @@ export class GLTFCharacterRig implements CharacterRig {
     if (!action) return;
     if (this.activeAction === action
       && this.activeTransient === state
+      && state !== 'hit'
       && (state === 'block' || action.isRunning() && action.time < action.getClip().duration - 0.04)) return;
     this.activeAction?.fadeOut(0.12);
     action.reset();
+    action.timeScale = state === 'hit' ? this.hitClipTimeScale : 1;
     action.setLoop(THREE.LoopOnce, 1);
     action.clampWhenFinished = true;
     action.fadeIn(0.12).play();

@@ -25,6 +25,7 @@ export interface DragonAttack {
   origin: THREE.Vector3;
   target: THREE.Vector3;
   damage: number;
+  heavy: boolean;
 }
 
 export type BossCombatState =
@@ -77,6 +78,7 @@ export class Creature {
   private attackImpactRemaining = 0;
   private pendingAttackTarget: 'player' | 'companion' | null = null;
   private pendingAttackStyle: DragonBossStyle | undefined;
+  private pendingAttackHeavy = false;
   private companionAttackPending = false;
   private pendingAttackDamage = 0;
   private pendingAttackDirection = new THREE.Vector3();
@@ -220,7 +222,12 @@ export class Creature {
     delta: number,
     playerPosition: THREE.Vector3,
     callbacks: {
-      damagePlayer: (damage: number, style?: DragonBossStyle) => void;
+      damagePlayer: (
+        damage: number,
+        style?: DragonBossStyle,
+        sourcePosition?: THREE.Vector3,
+        heavy?: boolean,
+      ) => void;
       damageCompanion?: (damage: number) => void;
       companionPosition?: THREE.Vector3 | null;
       companionTarget?: THREE.Vector3 | null;
@@ -287,13 +294,19 @@ export class Creature {
             const toPlayer = playerPosition.clone().sub(current).setY(0);
             const facing = new THREE.Vector3(Math.sin(this.model.rotation.y), 0, Math.cos(this.model.rotation.y));
             if (toPlayer.length() <= attackRange && facing.dot(toPlayer.normalize()) >= 0.2) {
-              callbacks.damagePlayer(this.pendingAttackDamage, this.pendingAttackStyle);
+              callbacks.damagePlayer(
+                this.pendingAttackDamage,
+                this.pendingAttackStyle,
+                current,
+                this.pendingAttackHeavy,
+              );
               this.attackLungeRemaining = 0.2;
               this.attackLungeDirection.copy(this.pendingAttackDirection);
             }
           }
           this.pendingAttackTarget = null;
           this.pendingAttackStyle = undefined;
+          this.pendingAttackHeavy = false;
         }
       }
     }
@@ -333,6 +346,7 @@ export class Creature {
             origin,
             target: playerPosition.clone().add(new THREE.Vector3(0, 0.9, 0)),
             damage: this.bossConfig!.damage * (this.bossPhase === 2 ? 1.35 : 1),
+            heavy: this.bossPhase === 2,
           });
           this.attackAnimationRemaining = 1.25;
           this.attackSpecial = true;
@@ -355,6 +369,9 @@ export class Creature {
             this.pendingAttackTarget = targetsCompanion ? 'companion' : 'player';
             this.pendingAttackStyle = style;
             this.pendingAttackDamage = damage;
+            this.pendingAttackHeavy = this.bossConfig
+              ? this.bossPhase === 2
+              : this.kind === 'bear';
             this.pendingAttackDirection.copy(targetsCompanion && toCompanion ? toCompanion : toPlayer).normalize();
             this.attackImpactRemaining = this.bossConfig ? 0.28 : this.kind === 'bear' ? 0.34 : 0.24;
             this.attackAnimationRemaining = this.bossConfig ? 1.25 : this.kind === 'bear' ? 0.86 : 0.68;

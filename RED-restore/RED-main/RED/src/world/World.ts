@@ -5,6 +5,7 @@ import type { GraphicsConfig } from '../core/GraphicsConfig';
 import type { GameLocation } from '../core/types';
 import { WorldEnvironment } from './WorldEnvironment';
 import { FLOOR_ONE_SPAWN } from './ElderwatchLayout';
+import { staircaseTop, TOWER_STAIRCASE } from './TowerStaircaseLayout';
 
 export interface WorldPortal {
   label: string;
@@ -37,6 +38,7 @@ export class World {
       ]
       : [];
     if (location === 'hub') this.spawn.set(0, 0, 13);
+    const floorNumber = location.startsWith('floor') ? Number(location.slice(-1)) : 0;
     this.portals = location === 'hub'
       ? [
         { label: 'Forsaken Wilds', destination: 'floor1', floor: 1, position: new THREE.Vector3(-8, 0, -5) },
@@ -44,9 +46,30 @@ export class World {
         { label: 'Frostfall Throne', destination: 'floor3', floor: 3, position: new THREE.Vector3(8, 0, -5) },
         { label: 'Cinder Crown', destination: 'floor4', floor: 4, position: new THREE.Vector3(15, 0, -5) },
       ]
-      : [{ label: 'Eternal Sanctuary', destination: 'hub', floor: null, position: new THREE.Vector3(0, 0, 24) }];
+      : [
+        ...(floorNumber > 0 && floorNumber < 4
+          ? [{
+            label: `Staircase to Floor ${floorNumber + 1}`,
+            destination: `floor${floorNumber + 1}` as GameLocation,
+            floor: floorNumber + 1,
+            position: new THREE.Vector3(0, 0, TOWER_STAIRCASE.centerZ),
+          }]
+          : []),
+        { label: 'Eternal Sanctuary', destination: 'hub', floor: null, position: new THREE.Vector3(0, 0, 24) },
+      ];
     const activeLandmarks = location === 'floor1' ? this.landmarks : [];
-    const anchors = [this.spawn, this.bossSpawn, ...this.portals.map(({ position }) => position),
+    const staircaseAnchors = location !== 'hub' && location !== 'floor4'
+      ? [0, 6, 12].map((step) => new THREE.Vector3(
+        TOWER_STAIRCASE.startX + step * TOWER_STAIRCASE.treadDepth,
+        0,
+        TOWER_STAIRCASE.centerZ,
+      ))
+      : [];
+    const anchors = [
+      this.spawn,
+      this.bossSpawn,
+      ...staircaseAnchors,
+      ...this.portals.map(({ position }) => position),
       ...activeLandmarks.map(({ position }) => position)];
     this.environment = new WorldEnvironment(
       this.scene,
@@ -56,6 +79,13 @@ export class World {
       anchors,
       location,
     );
+    const staircasePortal = this.portals.find(({ label }) => label.startsWith('Staircase to Floor'));
+    if (staircasePortal) {
+      staircasePortal.position.copy(staircaseTop(this.getSurfaceHeight(
+        TOWER_STAIRCASE.startX,
+        TOWER_STAIRCASE.centerZ,
+      )));
+    }
     physics.updateSceneQueries();
     this.spawn.y = this.getSurfaceHeight(this.spawn.x, this.spawn.z);
     this.bossSpawn.y = this.getSurfaceHeight(this.bossSpawn.x, this.bossSpawn.z);

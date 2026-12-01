@@ -6,6 +6,7 @@ import type { GraphicsConfig } from '../core/GraphicsConfig';
 import type { GameLocation } from '../core/types';
 import { AmbientAudio } from './AmbientAudio';
 import { ELDERWATCH_FORT, elderwatchLocalToWorld } from './ElderwatchLayout';
+import { staircaseStep, TOWER_STAIRCASE } from './TowerStaircaseLayout';
 
 interface InstanceSpec {
   position: THREE.Vector3;
@@ -217,6 +218,7 @@ export class WorldEnvironment {
     } else {
       this.buildDragonThrone();
     }
+    if (location !== 'hub' && location !== 'floor4') this.buildProgressionStaircase();
     if (location !== 'hub') void this.buildNatureKit();
     this.buildLighting();
     this.buildParticles();
@@ -225,14 +227,155 @@ export class WorldEnvironment {
 
   getSurfaceHeight(x: number, z: number): number {
     const height = this.getUnflattenedSurfaceHeight(x, z);
-    if (this.location !== 'floor1') return height;
-    if (Math.hypot(x, z + 21) >= 16) return height;
-    return flattenArenaSurfaceHeight(
-      x,
-      z,
-      height,
-      this.getUnflattenedSurfaceHeight(0, -21),
+    const arenaHeight = this.location === 'floor1' && Math.hypot(x, z + 21) < 16
+      ? flattenArenaSurfaceHeight(x, z, height, this.getUnflattenedSurfaceHeight(0, -21))
+      : height;
+    const stairBase = this.getUnflattenedSurfaceHeight(TOWER_STAIRCASE.startX, TOWER_STAIRCASE.centerZ);
+    const stairStart = TOWER_STAIRCASE.startX - 2;
+    const stairEnd = TOWER_STAIRCASE.startX + TOWER_STAIRCASE.stepCount * TOWER_STAIRCASE.treadDepth;
+    const stairBlend = smoothstep(stairStart, stairStart + 2, x)
+      * (1 - smoothstep(stairEnd, stairEnd + 2, x))
+      * (1 - smoothstep(2.5, 4.5, Math.abs(z - TOWER_STAIRCASE.centerZ)));
+    return THREE.MathUtils.lerp(arenaHeight, stairBase, stairBlend);
+  }
+
+  private buildProgressionStaircase(): void {
+    const { startX, centerZ, stepCount, treadDepth, stepRise, width } = TOWER_STAIRCASE;
+    const baseHeight = this.getSurfaceHeight(startX, centerZ);
+    const endX = startX + stepCount * treadDepth;
+    const stepThickness = 0.24;
+    const stone = this.createArchitectureMaterial(0x5b5c58, 0.96, 0.04);
+    const edgeStone = this.createArchitectureMaterial(0x77736a, 0.91, 0.08);
+    const iron = this.createArchitectureMaterial(0x303437, 0.58, 0.72);
+    const runeStone = this.createArchitectureMaterial(0x343330, 0.9, 0.12);
+    const runeStem = new THREE.BoxGeometry(0.026, 0.15, 0.035);
+    const runeBranch = new THREE.BoxGeometry(0.026, 0.1, 0.035);
+    this.geometries.add(runeStem);
+    this.geometries.add(runeBranch);
+
+    for (const [x, y] of [
+      [startX - 0.85, baseHeight],
+      [endX + 0.85, baseHeight + stepCount * stepRise],
+    ]) {
+      this.addArchitectureMesh(
+        new THREE.BoxGeometry(1.7, stepThickness, width + 0.45),
+        edgeStone,
+        x,
+        y - stepThickness / 2,
+        centerZ,
+      );
+      this.addCollider(x, y - stepThickness / 2, centerZ, 1.7, stepThickness, width + 0.45, 0, 'Tower staircase landing');
+    }
+
+    for (let index = 0; index < stepCount; index++) {
+      const { x, y } = staircaseStep(index, baseHeight);
+      this.addArchitectureMesh(
+        new THREE.BoxGeometry(treadDepth + 0.025, stepThickness, width),
+        index % 3 === 0 ? edgeStone : stone,
+        x,
+        y - stepThickness / 2,
+        centerZ,
+      );
+      this.addCollider(
+        x,
+        y - stepThickness / 2,
+        centerZ,
+        treadDepth + 0.025,
+        stepThickness,
+        width,
+        0,
+        `Tower staircase tread ${index + 1}`,
+      );
+      if (index % 3 === 1) {
+        const faceX = x - (treadDepth + 0.025) / 2 - 0.015;
+        const runeY = y - stepRise / 2;
+        this.addArchitectureMesh(runeStem, runeStone, faceX, runeY, centerZ);
+        const branch = this.addArchitectureMesh(runeBranch, runeStone, faceX, runeY + 0.025, centerZ + 0.035);
+        branch.rotation.x = Math.PI / 4;
+        const lowerBranch = this.addArchitectureMesh(runeBranch, runeStone, faceX, runeY - 0.02, centerZ - 0.035);
+        lowerBranch.rotation.x = -Math.PI / 4;
+      }
+    }
+
+    const railHeight = 1.05;
+    const railLength = Math.hypot(stepCount * treadDepth, stepCount * stepRise);
+    const railDirection = new THREE.Vector3(stepCount * treadDepth, stepCount * stepRise, 0).normalize();
+    for (const side of [-1, 1]) {
+      const rail = this.addArchitectureMesh(
+        new THREE.CylinderGeometry(0.055, 0.075, railLength, 8),
+        iron,
+        (startX + endX) / 2,
+        baseHeight + stepCount * stepRise / 2 + railHeight,
+        centerZ + side * (width / 2 + 0.13),
+      );
+      rail.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), railDirection);
+
+      for (let index = 0; index <= stepCount; index += 3) {
+        const x = startX + index * treadDepth;
+        const y = baseHeight + index * stepRise;
+        const post = this.addArchitectureMesh(
+          new THREE.CylinderGeometry(0.065, 0.09, railHeight, 8),
+          iron,
+          x,
+          y + railHeight / 2,
+          centerZ + side * (width / 2 + 0.13),
+        );
+        post.castShadow = true;
+      }
+    }
+
+    const portalX = endX + 0.85;
+    const topHeight = baseHeight + stepCount * stepRise;
+    const portalFrame = this.createArchitectureMaterial(0x667779, 0.48, 0.62);
+    for (const side of [-1, 1]) {
+      const z = centerZ + side * (width / 2 + 0.55);
+      this.addArchitectureMesh(new THREE.BoxGeometry(0.78, 4.8, 0.78), edgeStone, portalX, topHeight + 2.4, z);
+      this.addCollider(portalX, topHeight + 2.4, z, 0.78, 4.8, 0.78, 0, 'Staircase portal arch');
+      this.addArchitectureMesh(
+        new THREE.BoxGeometry(0.98, 0.72, 1.02),
+        portalFrame,
+        portalX,
+        topHeight + 4.95,
+        z,
+      );
+    }
+    this.addArchitectureMesh(
+      new THREE.BoxGeometry(0.88, 0.72, width + 1.7),
+      edgeStone,
+      portalX,
+      topHeight + 5.05,
+      centerZ,
     );
+    this.addCollider(
+      portalX,
+      topHeight + 5.05,
+      centerZ,
+      0.88,
+      0.72,
+      width + 1.7,
+      0,
+      'Staircase portal lintel',
+    );
+    const portalMaterial = new THREE.MeshStandardMaterial({
+      color: 0x9bc7c3,
+      emissive: 0x397d78,
+      emissiveIntensity: 1.55,
+      roughness: 0.38,
+      metalness: 0.3,
+    });
+    this.materials.add(portalMaterial);
+    const portalRing = this.addArchitectureMesh(
+      new THREE.TorusGeometry(1.3, 0.09, 10, 40),
+      portalMaterial,
+      portalX,
+      topHeight + 1.58,
+      centerZ,
+    );
+    portalRing.rotation.y = Math.PI / 2;
+
+    const brazierColor = this.isCinderFloor ? 0xff753d : this.location === 'floor3' ? 0x9bc7df : 0xe7a85d;
+    this.addBrazier(startX - 1.7, centerZ - width / 2 - 1.05, brazierColor);
+    this.addBrazier(endX + 1.7, centerZ - width / 2 - 1.05, brazierColor);
   }
 
   private getUnflattenedSurfaceHeight(x: number, z: number): number {

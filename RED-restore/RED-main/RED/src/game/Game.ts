@@ -100,7 +100,6 @@ export class Game {
   private deathTimeout = 0;
   private sprintTouch = false;
   private blockTouch = false;
-  private pendingBossReturn: string | null = null;
   private promptText = '';
   private readonly lootDrops: Array<{ mesh: THREE.Mesh; item: string }> = [];
   private readonly onCanvasPointerDown = (event: PointerEvent): void => {
@@ -204,7 +203,6 @@ export class Game {
   private launchCharacter(character: CharacterData): void {
     window.clearTimeout(this.deathTimeout);
     this.deathTimeout = 0;
-    this.pendingBossReturn = null;
     if (this.playing) this.disposeActors();
     if (this.world.location !== character.tower.currentLocation) {
       this.replaceWorld(character.tower.currentLocation);
@@ -332,7 +330,7 @@ export class Game {
     creatures.update(
       delta,
       position,
-      (damage, style?: DragonBossStyle) => {
+      (damage, style?: DragonBossStyle, sourcePosition?: THREE.Vector3, heavy = false) => {
         if (player.isDodging) return;
         const blocked = player.consumeBlockImpact();
         if (blocked) {
@@ -343,8 +341,14 @@ export class Game {
             true,
           );
           this.ui.toastMessage('Blocked · stamina spent.');
+        } else {
+          this.spawnHitEffect(
+            player.model.position.clone().add(new THREE.Vector3(0, 1.05, 0)),
+            0,
+            heavy,
+          );
         }
-        player.takeDamage(damage, blocked);
+        player.takeDamage(damage, blocked, sourcePosition, heavy);
         if (style === 'ice') {
           this.frostSlowRemaining = Math.max(this.frostSlowRemaining, 2.4);
           player.movementMultiplier = 0.62;
@@ -359,21 +363,6 @@ export class Game {
     player.capturePostPhysics(delta);
     this.updateArcaneSpell(delta, player, creatures.creatures);
     this.updatePendingAttack(delta);
-    if (this.pendingBossReturn) {
-      const message = this.pendingBossReturn;
-      this.pendingBossReturn = null;
-      this.input.attackPressed = false;
-      this.input.heavyAttackPressed = false;
-      this.input.interactPressed = false;
-      this.input.spiritPressed = false;
-      this.input.castPressed = false;
-      this.input.dodgePressed = false;
-      this.input.inventoryPressed = false;
-      this.input.cameraPressed = false;
-      this.transitionTo('hub');
-      this.ui.toastMessage(message);
-      return;
-    }
     if (this.input.heavyAttackPressed) this.performAttack(true);
     else if (this.input.attackPressed) this.performAttack(false);
     if (this.input.interactPressed) this.interact();
@@ -983,10 +972,10 @@ export class Game {
     this.addExperience(300);
     const message = defeatedDragon?.floor === DRAGON_BOSSES.length
       ? `${creature.bossName} defeated · the dragon tower is cleared.`
-      : `${creature.bossName} defeated · the next tower floor awakens.`;
+      : `${creature.bossName} defeated · the staircase to Floor ${(defeatedDragon?.floor ?? 0) + 1} is unlocked.`;
     await this.persist();
     if (!this.disposed && this.playing && this.player?.character === character) {
-      this.pendingBossReturn = message;
+      this.ui.toastMessage(message);
     }
   }
 
