@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { AssetManager, LoadedModel } from '../core/AssetManager';
 import type { CharacterRig } from './CharacterRig';
 import { alignRetargetedBoneToBindPose } from './AnimationRetarget';
+import type { DodgeAnimationState, DodgeDirection } from '../player/DodgeConfig';
 
 export type ActorAnimationState =
   | 'idle'
@@ -13,7 +14,8 @@ export type ActorAnimationState =
   | 'hit'
   | 'death'
   | 'block'
-  | 'jump';
+  | 'jump'
+  | DodgeAnimationState;
 
 export type ActorAnimationMap = Partial<Record<ActorAnimationState, string | readonly string[]>>;
 
@@ -268,6 +270,7 @@ export class GLTFCharacterRig implements CharacterRig {
     _casting = false,
     dodging = false,
     heavyAttacking = false,
+    dodgeDirection: DodgeDirection | null = null,
   ): void {
     if (this.disposed) return;
     if (this.activeTransient === 'death' && !dead) {
@@ -285,16 +288,26 @@ export class GLTFCharacterRig implements CharacterRig {
         : 'walk'
       : 'idle';
 
+    const dodgeAnimationState: DodgeAnimationState | null = dodgeDirection === 'forward'
+      ? 'dodgeForward'
+      : dodgeDirection === 'left'
+        ? 'dodgeLeft'
+        : dodgeDirection === 'right'
+          ? 'dodgeRight'
+          : null;
     const transient = dead
       ? 'death'
       : takingDamage
         ? 'hit'
         : dodging
-          ? null
+          ? dodgeAnimationState
           : jumping && !attacking
             ? 'jump'
             : null;
-    if (dodging && this.activeTransient && this.activeTransient !== 'death') {
+    if (dodging
+      && this.activeTransient
+      && this.activeTransient !== 'death'
+      && this.activeTransient !== dodgeAnimationState) {
       this.activeAction?.fadeOut(0.08);
       this.activeAction = null;
       this.activeTransient = null;

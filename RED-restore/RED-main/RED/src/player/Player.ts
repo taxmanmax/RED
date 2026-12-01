@@ -17,6 +17,13 @@ import {
 import { ElfMageRig } from '../actors/ElfMageRig';
 import { disposeActorModel } from '../actors/ActorGeometry';
 import { getWeaponAssetConfig } from './WeaponConfig';
+import {
+  dodgeTravelFraction,
+  getDodgeDirection,
+  isDodgeInvulnerable,
+  PLAYER_DODGE_CONFIG,
+  type DodgeDirection,
+} from './DodgeConfig';
 import { calculateHitReactionPose } from './HitReaction';
 import type { WeaponBladePose } from '../game/SwordHitDetection';
 
@@ -95,6 +102,12 @@ export class Player {
   private spellCastRemaining = 0;
   private readonly spellCastDuration = 0.58;
   private dodgeRemaining = 0;
+  private dodgeElapsed = 0;
+  private dodgeDuration = 0;
+  private dodgeDistance = 0;
+  private dodgeCooldownRemaining = 0;
+  private staminaRecoveryDelayRemaining = 0;
+  private dodgeDirectionName: DodgeDirection | null = null;
   private readonly dodgeDirection = new THREE.Vector3();
   private readonly lastPhysicsPosition = new THREE.Vector3();
   private readonly rapierLinearVelocity = new THREE.Vector3();
@@ -254,6 +267,10 @@ export class Player {
     return this.dodgeRemaining > 0;
   }
 
+  get isInvulnerable(): boolean {
+    return this.isDodging && isDodgeInvulnerable(this.dodgeElapsed);
+  }
+
   startSpellCast(): number | null {
     if (!this.canCastArcane || this.spellCastRemaining > 0 || this.dodgeRemaining > 0 || this.blocking) return null;
     this.spellCastRemaining = this.spellCastDuration;
@@ -286,16 +303,32 @@ export class Player {
   }
 
   startDodge(move: { x: number; y: number }, cameraYaw: number): boolean {
-    if (this.dodgeRemaining > 0 || this.spellCastRemaining > 0 || this.stamina < 18) return false;
+    if (this.health <= 0
+      || this.dodgeRemaining > 0
+      || this.dodgeCooldownRemaining > 0
+      || this.spellCastRemaining > 0
+      || !this.controller.computedGrounded()
+      || this.stamina < PLAYER_DODGE_CONFIG.staminaCost) return false;
+    const dodgeDirection = getDodgeDirection(move);
+    const config = PLAYER_DODGE_CONFIG.directions[dodgeDirection];
     this.blocking = false;
+    this.attackPending = false;
+    this.heavyAttackPending = false;
     this.attackEffectRemaining = 0;
+    this.hitReactionRemaining = 0;
     const forward = new THREE.Vector3(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw));
     const right = new THREE.Vector3(Math.cos(cameraYaw), 0, -Math.sin(cameraYaw));
     this.dodgeDirection.copy(forward).multiplyScalar(-move.y).add(right.multiplyScalar(move.x));
-    if (this.dodgeDirection.lengthSq() < 0.01) this.dodgeDirection.copy(forward);
+    if (Math.hypot(move.x, move.y) < 0.12) this.dodgeDirection.copy(forward).negate();
     this.dodgeDirection.normalize();
-    this.stamina -= 18;
-    this.dodgeRemaining = 0.38;
+    this.stamina -= PLAYER_DODGE_CONFIG.staminaCost;
+    this.dodgeDirectionName = dodgeDirection;
+    this.dodgeElapsed = 0;
+    this.dodgeDuration = config.duration;
+    this.dodgeDistance = config.distance;
+    this.dodgeRemaining = config.duration;
+    this.dodgeCooldownRemaining = config.duration + PLAYER_DODGE_CONFIG.recoveryCooldown;
+    this.staminaRecoveryDelayRemaining = config.duration + PLAYER_DODGE_CONFIG.staminaRecoveryDelay;
     return true;
   }
 
@@ -631,6 +664,8 @@ export class Player {
     look: { x: number; y: number },
   ): void {
     this.elapsed += delta;
+    this.dodgeCooldownRemaining = Math.max(0, this.dodgeCooldownRemaining - delta);
+    this.staminaRecoveryDelayRemaining = Math.max(0, this.staminaRecoveryDelayRemaining - delta);
     this.lastMoveInput = { ...move };
     const position = this.body.translation();
     const forward = new THREE.Vector3(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw));
@@ -641,29 +676,38 @@ export class Player {
     const wantsSprint = sprinting && (move.y !== 0 || move.x !== 0) && this.dodgeRemaining <= 0;
     const canSprint = wantsSprint && this.stamina > 0;
     const movementConfig = PLAYER_CHARACTER_ASSETS[this.character.race];
-    const speed = (this.dodgeRemaining > 0
-      ? 10.5
-      : canSprint
-        ? movementConfig?.runSpeed ?? 7.5
-        : movementConfig?.walkSpeed ?? 4.5) * this.movementMultiplier;
-    if (this.dodgeRemaining > 0) direction.copy(this.dodgeDirection);
-    if (this.dodgeRemaining <= 0) {
+    const speed = (canSprint
+      ? movementConfig?.runSpeed ?? 7.5
+      : movementConfig?.walkSpeed ?? 4.5) * this.movementMultiplier;
+    const dodging = this.isDodging;
+    let dodgeStep = 0;
+    if (dodging) {
+      const previousProgress = this.dodgeElapsed / this.dodgeDuration;
+      this.dodgeElapsed = Math.min(this.dodgeDuration, this.dodgeElapsed + delta);
+      const nextProgress = this.dodgeElapsed / this.dodgeDuration;
+      dodgeStep = this.dodgeDistance
+        * (dodgeTravelFraction(nextProgress) - dodgeTravelFraction(previousProgress));
+      direction.copy(this.dodgeDirection);
+    }
+    if (jumping && !dodging && this.controller.computedGrounded() && this.stamina >= 12) {
+      this.verticalSpeed = 7.2;
+      this.stamina -= 12;
+    }
+    if (!dodging) {
       if (canSprint) this.stamina = Math.max(0, this.stamina - delta * 16);
-      else this.stamina = Math.min(this.character.attributes.stamina, this.stamina + delta * 10);
+      else if (this.staminaRecoveryDelayRemaining === 0) {
+        this.stamina = Math.min(this.character.attributes.stamina, this.stamina + delta * 10);
+      }
     }
     this.mana = Math.min(this.character.attributes.mana, this.mana + delta * 2.4);
 
     const grounded = this.controller.computedGrounded();
-    if (jumping && grounded && this.stamina >= 12) {
-      this.verticalSpeed = 7.2;
-      this.stamina -= 12;
-    }
     this.verticalSpeed -= 19.6 * delta;
     if (grounded && this.verticalSpeed < 0) this.verticalSpeed = -1;
     const desired = {
-      x: direction.x * speed * delta,
+      x: direction.x * (dodging ? dodgeStep : speed * delta),
       y: this.verticalSpeed * delta,
-      z: direction.z * speed * delta,
+      z: direction.z * (dodging ? dodgeStep : speed * delta),
     };
     this.lastDesiredMovement = { ...desired };
     this.controller.computeColliderMovement(this.collider, desired);
@@ -708,7 +752,7 @@ export class Player {
     this.movementPoseState = this.health <= 0
       ? 'Death'
       : this.isDodging
-        ? 'Dodge'
+        ? `Dodge ${this.dodgeDirectionName}`
         : this.blocking
           ? 'Block'
           : this.spellCastRemaining > 0
@@ -735,15 +779,16 @@ export class Player {
       this.spellCastRemaining > 0,
       this.dodgeRemaining > 0,
       this.heavyAttackPending,
+      this.dodgeDirectionName,
     );
     this.attackPending = false;
     this.heavyAttackPending = false;
     this.damagePending = false;
     this.spellCastRemaining = Math.max(0, this.spellCastRemaining - delta);
-    this.dodgeRemaining = Math.max(0, this.dodgeRemaining - delta);
     this.attackEffectRemaining = Math.max(0, this.attackEffectRemaining - delta);
     this.hitReactionRemaining = Math.max(0, this.hitReactionRemaining - delta);
     this.hitStopRemaining = Math.max(0, this.hitStopRemaining - delta);
+    this.dodgeRemaining = Math.max(0, this.dodgeRemaining - delta);
     const activeTrail = this.attackEffectRemaining > 0;
     const firstPerson = this.cameraManager.mode === 'first-person';
     this.firstPersonWeapon.visible = firstPerson;
@@ -1020,6 +1065,9 @@ export class Player {
     this.model.rotation.z = 0;
     this.cancelSpellCast();
     this.dodgeRemaining = 0;
+    this.dodgeCooldownRemaining = 0;
+    this.staminaRecoveryDelayRemaining = 0;
+    this.dodgeDirectionName = null;
     const bodyHeight = this.capsuleHalfHeight + this.capsuleRadius;
     const groundHeight = this.groundHeightAt(position.x, position.z);
     this.body.setTranslation({

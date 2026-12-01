@@ -311,7 +311,7 @@ export class Game {
       this.ui.toastMessage(`Camera · ${player.cameraManager.mode}`);
     }
 
-    player.blocking = this.blockTouch || this.input.isDown('KeyB');
+    player.blocking = !player.isDodging && (this.blockTouch || this.input.isDown('KeyB'));
     const movement = this.input.move();
     const sprinting = this.sprintTouch || this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight');
     if (this.input.dodgePressed && player.startDodge(movement, player.cameraManager.yaw)) {
@@ -331,7 +331,7 @@ export class Game {
       delta,
       position,
       (damage, style?: DragonBossStyle, sourcePosition?: THREE.Vector3, heavy = false) => {
-        if (player.isDodging) return;
+        if (player.isInvulnerable) return;
         const blocked = player.consumeBlockImpact();
         if (blocked) {
           this.spawnHitEffect(

@@ -26,7 +26,7 @@ const payload = JSON.parse(fs.readFileSync(
   'public/assets/animations/quaternius/knight-combat-clips.json',
   'utf8',
 ));
-assert.equal(payload.clips.length, 13);
+assert.equal(payload.clips.length, 16);
 let correctedCount = 0;
 for (const jsonClip of payload.clips) {
   const clip = THREE.AnimationClip.parse(jsonClip);
@@ -59,5 +59,5 @@ for (const jsonClip of payload.clips) {
   correctedCount++;
 }
 
-assert.equal(correctedCount, 13, 'all retargeted clips include corrected left-wrist orientation');
+assert.equal(correctedCount, 16, 'all retargeted clips include corrected left-wrist orientation');
 console.log(`Knight hand retarget checks passed for ${correctedCount} clips.`);

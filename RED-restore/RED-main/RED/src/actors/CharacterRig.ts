@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Race } from '../core/types';
+import type { DodgeDirection } from '../player/DodgeConfig';
 import { actorMaterial, consolidateActorMeshes, longitudinalLoft, organicForm, sweptTube, verticalLoft } from './ActorGeometry';
 
 export interface CharacterRig {
@@ -17,6 +18,7 @@ export interface CharacterRig {
     casting?: boolean,
     dodging?: boolean,
     heavyAttacking?: boolean,
+    dodgeDirection?: DodgeDirection | null,
   ): void;
   dispose?(): void;
 }
