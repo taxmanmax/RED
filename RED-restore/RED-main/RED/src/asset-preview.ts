@@ -10,8 +10,10 @@ import './asset-preview.css';
 interface GalleryAsset {
   id: string;
   label: string;
-  category: 'Character foundation' | 'Creature';
+  category: 'Character foundation' | 'Creature' | 'Local preview';
   path: string;
+  url?: string;
+  fileSizeBytes?: number;
   targetHeight: number;
   source: string;
   creator: string;
@@ -93,9 +95,12 @@ const playButton = document.querySelector<HTMLButtonElement>('#play-clip');
 const skeletonToggle = document.querySelector<HTMLInputElement>('#skeleton-toggle');
 const wireframeToggle = document.querySelector<HTMLInputElement>('#wireframe-toggle');
 const caption = document.querySelector<HTMLElement>('#view-caption');
+const localWolfFile = document.querySelector<HTMLInputElement>('#local-wolf-file');
+const localKnightFile = document.querySelector<HTMLInputElement>('#local-knight-file');
 
 if (!canvas || !assetSelect || !status || !report || !details || !clipSelect
-  || !playButton || !skeletonToggle || !wireframeToggle || !caption) {
+  || !playButton || !skeletonToggle || !wireframeToggle || !caption
+  || !localWolfFile || !localKnightFile) {
   throw new Error('Asset preview page is missing required elements.');
 }
 
@@ -163,6 +168,7 @@ let loadSequence = 0;
 let modelHeight = 1.8;
 let currentView: 'front' | 'side' | 'back' = 'front';
 let originalMaterials: Array<{ material: THREE.Material & { wireframe: boolean }; wireframe: boolean }> = [];
+const localAssetUrls = new Map<string, string>();
 
 function isWireframeMaterial(material: THREE.Material): material is THREE.Material & { wireframe: boolean } {
   return 'wireframe' in material && typeof material.wireframe === 'boolean';
@@ -174,6 +180,90 @@ for (const asset of assets) {
   option.textContent = `${asset.category} · ${asset.label}`;
   assetSelect.append(option);
 }
+
+function addLocalAsset(file: File, asset: Omit<GalleryAsset, 'path' | 'url' | 'fileSizeBytes'>): void {
+  if (!file.name.toLowerCase().endsWith('.glb')) {
+    setStatus('Choose an extracted .glb file. glTF files with external dependencies are not supported here.', 'error');
+    return;
+  }
+
+  const url = URL.createObjectURL(file);
+  const existing = assets.find((candidate) => candidate.id === asset.id);
+  if (existing) {
+    const previousUrl = localAssetUrls.get(asset.id);
+    if (previousUrl) URL.revokeObjectURL(previousUrl);
+    Object.assign(existing, asset, { path: '', url, fileSizeBytes: file.size });
+  } else {
+    assets.push({ ...asset, path: '', url, fileSizeBytes: file.size });
+    const option = document.createElement('option');
+    option.value = asset.id;
+    option.textContent = `${asset.category} · ${asset.label}`;
+    assetSelect!.append(option);
+  }
+  localAssetUrls.set(asset.id, url);
+  assetSelect!.value = asset.id;
+  void loadAsset(asset.id);
+}
+
+function registerLocalFileInput(
+  input: HTMLInputElement,
+  asset: Omit<GalleryAsset, 'path' | 'url' | 'fileSizeBytes'>,
+): void {
+  input.addEventListener('change', () => {
+    const file = input.files?.[0];
+    input.value = '';
+    if (file) addLocalAsset(file, asset);
+  });
+}
+
+function validateLocalModel(gltf: GLTF, asset: GalleryAsset): void {
+  const clipNames = new Set(gltf.animations.map((clip) => clip.name));
+  if (asset.id === 'local-dire-wolf-lite') {
+    const expectedClips = ['bite', 'idle_loop', 'run_loop', 'walk_loop'];
+    if (gltf.animations.length !== expectedClips.length
+      || expectedClips.some((name) => !clipNames.has(name))) {
+      throw new Error('This is not the expected Dire Wolf Lite GLB: required authored clips were not found.');
+    }
+  }
+  if (asset.id === 'local-dark-fantasy-knight') {
+    const armedClips = [
+      'idle_sword',
+      'km_attack_slash_sword',
+      'km_march_forward_sword',
+      'km_parry_riposte_sword',
+      'km_walk_forward_sword',
+      'km_warrior_idle_b_sword',
+      'victory_celebration_sword',
+    ];
+    if (gltf.animations.length !== 313 || armedClips.some((name) => !clipNames.has(name))
+      || !gltf.scene.getObjectByName('weapon_r')) {
+      throw new Error('This is not the expected Dark Fantasy Knight GLB: clip inventory or weapon_r socket is missing.');
+    }
+  }
+}
+
+registerLocalFileInput(localWolfFile, {
+  id: 'local-dire-wolf-lite',
+  label: 'Dire Wolf Lite (local preview)',
+  category: 'Local preview',
+  targetHeight: 1.38,
+  source: 'https://literock-studios.itch.io/direwolf-pack',
+  creator: 'Literock Ventures trading as Literock Studios',
+  license: 'Dire Wolf Lite Free Licence (2026); end-product embedding allowed, standalone redistribution prohibited',
+  attachment: 'Not applicable to a companion creature.',
+  notes: 'Local-only preview. Four authored clips: bite, idle_loop, run_loop, walk_loop. Not assigned to companion gameplay.',
+});
+registerLocalFileInput(localKnightFile, {
+  id: 'local-dark-fantasy-knight',
+  label: 'Dark Fantasy Knight (local preview)',
+  category: 'Local preview',
+  targetHeight: 1.85,
+  source: 'Source channel unverified; archive identifies Bento Pack',
+  creator: 'Bento Pack (per included README and licence)',
+  license: 'Included licence conditionally permits end-product integration; no raw/extractable public-repository files',
+  attachment: 'The GLB contains weapon_r with an equipped longsword child; controller compatibility is untested.',
+  notes: 'Local-only preview. 313 embedded clips and 4K textures; the archive licence requires interactive builds to package the asset and bars raw/extractable files in public repositories.',
+});
 
 function setStatus(message: string, state: 'loading' | 'ready' | 'error'): void {
   status!.textContent = message;
@@ -419,11 +509,23 @@ async function loadAsset(id: string): Promise<void> {
   setStatus(`Loading ${asset.label}…`, 'loading');
 
   try {
-    const assetUrl = new URL(asset.path, document.baseURI);
-    const sizeResponse = await fetch(assetUrl, { method: 'HEAD' });
-    if (!sizeResponse.ok) throw new Error(`Metadata request failed: HTTP ${sizeResponse.status}.`);
-    const fileSize = Number(sizeResponse.headers.get('content-length')) || 0;
-    const gltf = await new GLTFLoader().loadAsync(assetUrl.href);
+    let assetUrl: string;
+    let fileSize = asset.fileSizeBytes ?? 0;
+    if (asset.url) {
+      assetUrl = asset.url;
+    } else {
+      assetUrl = new URL(asset.path, document.baseURI).href;
+      const sizeResponse = await fetch(assetUrl, { method: 'HEAD' });
+      if (!sizeResponse.ok) throw new Error(`Metadata request failed: HTTP ${sizeResponse.status}.`);
+      fileSize = Number(sizeResponse.headers.get('content-length')) || 0;
+    }
+    const gltf = await new GLTFLoader().loadAsync(assetUrl);
+    try {
+      validateLocalModel(gltf, asset);
+    } catch (error) {
+      disposeGltf(gltf);
+      throw error;
+    }
     if (sequence !== loadSequence) {
       disposeGltf(gltf);
       return;
@@ -480,7 +582,7 @@ async function loadAsset(id: string): Promise<void> {
   } catch (error) {
     if (sequence !== loadSequence) return;
     disposeCurrentModel();
-    console.error(`Asset preview failed for ${asset.path}.`, error);
+    console.error(`Asset preview failed for ${asset.url ?? asset.path}.`, error);
     setStatus(`Could not load ${asset.label}: ${error instanceof Error ? error.message : String(error)}`, 'error');
     details!.textContent = 'Model load failed. Check the browser console and Network panel for the underlying error.';
   }
@@ -542,6 +644,8 @@ window.addEventListener('resize', resize);
 window.addEventListener('beforeunload', () => {
   loadSequence++;
   disposeCurrentModel();
+  localAssetUrls.forEach((url) => URL.revokeObjectURL(url));
+  localAssetUrls.clear();
   controls.dispose();
   renderer.dispose();
   environment.dispose();
