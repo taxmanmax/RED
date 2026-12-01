@@ -2,9 +2,26 @@ import * as THREE from 'three';
 import type { AssetManager, LoadedModel } from '../core/AssetManager';
 import type { CharacterRig } from './CharacterRig';
 
-export type ActorAnimationState = 'idle' | 'walk' | 'run' | 'attack' | 'hit' | 'death' | 'block' | 'jump';
+export type ActorAnimationState =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'sprint'
+  | 'attack'
+  | 'heavyAttack'
+  | 'hit'
+  | 'death'
+  | 'block'
+  | 'jump';
 
 export type ActorAnimationMap = Partial<Record<ActorAnimationState, string | readonly string[]>>;
+
+export interface AttackAnimationTiming {
+  duration: number;
+  hitStart: number;
+  hitEnd: number;
+  damageMultiplier: number;
+}
 
 export interface RiggedActorReview {
   name: string;
@@ -26,7 +43,10 @@ export interface RiggedCharacterAssetConfig {
   targetHeight: number;
   walkSpeed?: number;
   runSpeed?: number;
-  attackDurations?: readonly [number, number, number];
+  animationLibraryPath?: string;
+  fallbackAnimations?: ActorAnimationMap;
+  attackTimings?: Partial<Record<'light' | 'heavy', readonly AttackAnimationTiming[]>>;
+  hitReactionDuration?: number;
   attackBoneNames?: readonly string[];
   groundOffset?: number;
   rotationY?: number;
@@ -79,19 +99,21 @@ export class GLTFCharacterRig implements CharacterRig {
   private readonly actions = new Map<string, THREE.AnimationAction>();
   private readonly animationByName: Map<string, THREE.AnimationClip>;
   private readonly bones = new Map<string, THREE.Bone>();
-  private readonly attackActions: THREE.AnimationAction[] = [];
+  private readonly attackActions = new Map<'attack' | 'heavyAttack' | 'block', THREE.AnimationAction[]>();
   private activeAction: THREE.AnimationAction | null = null;
   private activeAttackAction: THREE.AnimationAction | null = null;
+  private activeOverlayState: 'attack' | 'heavyAttack' | 'block' | null = null;
   private activeTransient: ActorAnimationState | null = null;
   private locomotionState: ActorAnimationState = 'idle';
-  private attackSequence = 0;
-  private blockBlend = 0;
+  private previousSprinting = false;
+  private sprintTransitionRemaining = 0;
   private disposed = false;
 
   constructor(
     private readonly loaded: LoadedModel,
     private readonly config: RiggedCharacterAssetConfig,
     private readonly assets: AssetManager,
+    additionalClips: readonly THREE.AnimationClip[] = [],
   ) {
     const validationFailures = validateRiggedActorReview(config.review);
     if (validationFailures.length) throw new Error(validationFailures.join(' '));
@@ -165,15 +187,22 @@ export class GLTFCharacterRig implements CharacterRig {
     if (missingRootMotionClips.length) {
       throw new Error(`Root-motion correction references missing clips: ${missingRootMotionClips.join(', ')}.`);
     }
-    this.animationByName = new Map(loaded.animations.map((clip) => {
-      if (!config.rootBoneName || !inPlaceRootMotionClips.has(clip.name)) return [clip.name, clip];
-      const rootTranslationTrack = `${config.rootBoneName}.position`;
-      const tracks = clip.tracks.filter((track) => track.name !== rootTranslationTrack);
-      if (tracks.length === clip.tracks.length) {
-        throw new Error(`The "${clip.name}" root translation track "${rootTranslationTrack}" was not found.`);
+    this.animationByName = new Map<string, THREE.AnimationClip>();
+    for (const clip of [...loaded.animations, ...additionalClips]) {
+      if (this.animationByName.has(clip.name)) {
+        throw new Error(`Duplicate character animation clip name "${clip.name}".`);
       }
-      return [clip.name, new THREE.AnimationClip(clip.name, clip.duration, tracks, clip.blendMode)];
-    }));
+      let preparedClip = clip;
+      if (config.rootBoneName && inPlaceRootMotionClips.has(clip.name)) {
+        const rootTranslationTrack = `${config.rootBoneName}.position`;
+        const tracks = clip.tracks.filter((track) => track.name !== rootTranslationTrack);
+        if (tracks.length === clip.tracks.length) {
+          throw new Error(`The "${clip.name}" root translation track "${rootTranslationTrack}" was not found.`);
+        }
+        preparedClip = new THREE.AnimationClip(clip.name, clip.duration, tracks, clip.blendMode);
+      }
+      this.animationByName.set(clip.name, preparedClip);
+    }
     const configuredClipNames = Object.values(config.animations)
       .flatMap((mapping) => mapping === undefined ? [] : typeof mapping === 'string' ? [mapping] : [...mapping]);
     const missingClips = configuredClipNames.filter((name) => !this.animationByName.has(name));
@@ -183,33 +212,36 @@ export class GLTFCharacterRig implements CharacterRig {
     if (config.attackBoneNames?.length) {
       const missingBones = config.attackBoneNames.filter((name) => !this.bones.has(name));
       if (missingBones.length) {
-        throw new Error(`Configured procedural attack bones are missing from the GLB: ${missingBones.join(', ')}.`);
+        throw new Error(`Configured upper-body animation bones are missing from the GLB: ${missingBones.join(', ')}.`);
       }
-      const attackMapping = config.animations.attack;
-      const attackClipName = typeof attackMapping === 'string' ? attackMapping : attackMapping?.[0];
-      const sourceClip = attackClipName ? this.animationByName.get(attackClipName) : undefined;
-      if (!sourceClip) throw new Error('Configured procedural attacks require an existing attack animation clip.');
       const attackBoneNames = new Set(config.attackBoneNames);
-      const attackTracks = sourceClip.tracks
-        .filter((track) => {
-          const separator = track.name.indexOf('.');
-          return separator !== -1
-            && attackBoneNames.has(track.name.slice(0, separator))
-            && track.name.endsWith('.quaternion');
-        })
-        .map((track) => track.clone());
-      if (!attackTracks.length) {
-        throw new Error(`The "${sourceClip.name}" clip has no rotation tracks for the configured attack bones.`);
-      }
-      for (let sequence = 0; sequence < 3; sequence++) {
-        const clip = new THREE.AnimationClip(
-          `${sourceClip.name}-Combo-${sequence + 1}`,
-          sourceClip.duration,
-          attackTracks.map((track) => track.clone()),
-          THREE.AdditiveAnimationBlendMode,
-        );
-        THREE.AnimationUtils.makeClipAdditive(clip, 0, sourceClip);
-        this.attackActions.push(this.mixer.clipAction(clip));
+      for (const state of ['attack', 'heavyAttack', 'block'] as const) {
+        const mapping = config.animations[state];
+        const names = mapping === undefined ? [] : typeof mapping === 'string' ? [mapping] : [...mapping];
+        const actions = names.map((name) => {
+          const sourceClip = this.animationByName.get(name);
+          if (!sourceClip) throw new Error(`The "${state}" animation "${name}" is missing.`);
+          const tracks = sourceClip.tracks
+            .filter((track) => {
+              const separator = track.name.indexOf('.');
+              return separator !== -1
+                && attackBoneNames.has(track.name.slice(0, separator))
+                && track.name.endsWith('.quaternion');
+            })
+            .map((track) => track.clone());
+          if (!tracks.length) {
+            throw new Error(`The "${sourceClip.name}" clip has no rotation tracks for the configured upper-body bones.`);
+          }
+          const clip = new THREE.AnimationClip(
+            `${sourceClip.name}-UpperBody`,
+            sourceClip.duration,
+            tracks,
+            THREE.AdditiveAnimationBlendMode,
+          );
+          THREE.AnimationUtils.makeClipAdditive(clip, 0, sourceClip);
+          return this.mixer.clipAction(clip);
+        });
+        if (actions.length) this.attackActions.set(state, actions);
       }
     }
   }
@@ -224,6 +256,9 @@ export class GLTFCharacterRig implements CharacterRig {
     blocking: boolean,
     jumping: boolean,
     attackSequence = 0,
+    _casting = false,
+    dodging = false,
+    heavyAttacking = false,
   ): void {
     if (this.disposed) return;
     if (this.activeTransient === 'death' && !dead) {
@@ -231,36 +266,56 @@ export class GLTFCharacterRig implements CharacterRig {
       this.activeTransient = null;
       this.activeAction = null;
     }
+    if (sprinting && !this.previousSprinting) this.sprintTransitionRemaining = 0.2;
+    if (!sprinting) this.sprintTransitionRemaining = 0;
+    this.previousSprinting = sprinting;
+    this.sprintTransitionRemaining = Math.max(0, this.sprintTransitionRemaining - delta);
     this.locomotionState = movement > 0.01
-      ? sprinting ? 'run' : 'walk'
+      ? sprinting
+        ? this.sprintTransitionRemaining > 0 ? 'run' : 'sprint'
+        : 'walk'
       : 'idle';
 
-    this.blockBlend = THREE.MathUtils.damp(this.blockBlend, blocking ? 1 : 0, 12, delta);
-    if (attacking && this.activeTransient === 'jump') {
-      this.activeAction?.fadeOut(0.1);
+    const transient = dead
+      ? 'death'
+      : takingDamage
+        ? 'hit'
+        : dodging
+          ? null
+          : jumping && !attacking
+            ? 'jump'
+            : null;
+    if (dodging && this.activeTransient && this.activeTransient !== 'death') {
+      this.activeAction?.fadeOut(0.08);
       this.activeAction = null;
       this.activeTransient = null;
     }
-    const transient = dead ? 'death' : takingDamage ? 'hit' : jumping && !attacking ? 'jump' : null;
-    if (transient) this.playTransient(transient, attackSequence);
+    const transientStillRunning = this.activeTransient !== null && this.activeAction?.isRunning();
+    const override = dead || takingDamage || dodging || jumping && !attacking || transientStillRunning;
+    if (transient) {
+      this.stopOverlay(0.08);
+      this.playTransient(transient, attackSequence);
+    }
     else if (this.activeTransient && this.activeTransient !== 'death' && !this.activeAction?.isRunning()) {
       this.activeTransient = null;
       this.activeAction = null;
     }
 
-    if (attacking && !dead && !takingDamage) this.playAttack(attackSequence);
-    else if ((dead || takingDamage || (jumping && !attacking)) && this.activeAttackAction) {
-      this.activeAttackAction.fadeOut(0.1);
-      this.activeAttackAction = null;
+    if (override) {
+      this.stopOverlay(0.08);
+    } else if (blocking) {
+      this.playOverlay('block', 0);
+    } else if (attacking) {
+      this.playOverlay(heavyAttacking ? 'heavyAttack' : 'attack', attackSequence);
+    } else if (this.activeOverlayState === 'block') {
+      this.stopOverlay(0.1);
     }
-    if (this.activeAttackAction && !this.activeAttackAction.isRunning()) {
-      this.activeAttackAction.fadeOut(0.12);
-      this.activeAttackAction = null;
-    }
+    if (this.activeAttackAction
+      && this.activeOverlayState !== 'block'
+      && !this.activeAttackAction.isRunning()) this.stopOverlay(0.12);
 
     if (!this.activeTransient) this.playLoop(this.locomotionState);
     this.mixer.update(delta);
-    this.applyProceduralPose();
   }
 
   dispose(): void {
@@ -270,66 +325,30 @@ export class GLTFCharacterRig implements CharacterRig {
     this.mixer.uncacheRoot(this.loaded.scene);
     this.assets.releaseModel(this.loaded.scene);
     this.actions.clear();
-    this.attackActions.length = 0;
+    this.attackActions.clear();
     this.bones.clear();
     this.model.clear();
   }
 
-  private playAttack(sequence: number): void {
-    if (!this.attackActions.length) return;
-    const action = this.attackActions[sequence % this.attackActions.length];
+  private playOverlay(state: 'attack' | 'heavyAttack' | 'block', sequence: number): void {
+    const actions = this.attackActions.get(state);
+    const action = actions?.[sequence % (actions.length || 1)];
+    if (!action) return;
+    if (this.activeAttackAction === action && this.activeOverlayState === state) return;
     const previous = this.activeAttackAction;
     action.reset();
     action.setLoop(THREE.LoopOnce, 1);
     action.clampWhenFinished = true;
-    const duration = this.config.attackDurations?.[sequence % 3] ?? 0.58;
-    action.setEffectiveTimeScale(action.getClip().duration / duration);
     if (previous && previous !== action) action.crossFadeFrom(previous, 0.08, false).play();
     else action.fadeIn(0.08).play();
     this.activeAttackAction = action;
-    this.attackSequence = sequence % 3;
+    this.activeOverlayState = state;
   }
 
-  private applyProceduralPose(): void {
-    const action = this.activeAttackAction;
-    if (action) {
-      const progress = THREE.MathUtils.clamp(action.time / action.getClip().duration, 0, 1);
-      const windup = 1 - THREE.MathUtils.smoothstep(progress, 0, 0.34);
-      const strike = Math.sin(Math.PI * THREE.MathUtils.clamp((progress - 0.2) / 0.62, 0, 1));
-      if (this.attackSequence === 0) {
-        this.rotateBone('chest', 0.02 * strike, -0.12 * strike, 0.04 * strike);
-        this.rotateBone('upperarm_R', 0, 0, 0.08 * strike);
-        this.rotateBone('forearm_R', 0, 0.05 * strike, 0);
-        this.rotateBone('hand_R', 0.05 * strike, 0, 0);
-      } else if (this.attackSequence === 1) {
-        this.rotateBone('chest', 0, 0.24 * windup - 0.4 * strike, 0.1 * strike);
-        this.rotateBone('upperarm_R', 0, 0, 0.2 * strike);
-        this.rotateBone('forearm_R', 0, -0.28 * strike, 0);
-        this.rotateBone('hand_R', 0, 0.16 * strike, -0.1 * strike);
-      } else if (this.attackSequence === 2) {
-        this.rotateBone('chest', -0.18 * windup + 0.28 * strike, -0.24 * windup + 0.32 * strike, 0);
-        this.rotateBone('upperarm_R', -0.25 * windup + 0.28 * strike, 0, 0.18 * strike);
-        this.rotateBone('forearm_R', 0.16 * strike, 0, -0.3 * strike);
-        this.rotateBone('hand_R', -0.15 * strike, 0, 0.18 * strike);
-      }
-    }
-
-    const blockWeight = this.blockBlend * (action ? 0.2 : 1);
-    if (blockWeight > 0.001) {
-      this.rotateBone('chest', -0.04 * blockWeight, -0.08 * blockWeight, 0);
-      this.rotateBone('upperarm_R', -0.12 * blockWeight, 0, -0.28 * blockWeight);
-      this.rotateBone('forearm_R', -0.18 * blockWeight, 0, -0.12 * blockWeight);
-      this.rotateBone('upperarm_L', -0.16 * blockWeight, 0, 0.22 * blockWeight);
-      this.rotateBone('forearm_L', -0.2 * blockWeight, 0, 0.12 * blockWeight);
-    }
-  }
-
-  private rotateBone(name: string, x: number, y: number, z: number): void {
-    const bone = this.bones.get(name);
-    if (!bone) return;
-    bone.quaternion.multiply(
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, 'XYZ')),
-    ).normalize();
+  private stopOverlay(duration: number): void {
+    this.activeAttackAction?.fadeOut(duration);
+    this.activeAttackAction = null;
+    this.activeOverlayState = null;
   }
 
   private playTransient(state: ActorAnimationState, sequence: number): void {
@@ -337,8 +356,7 @@ export class GLTFCharacterRig implements CharacterRig {
     if (!action) return;
     if (this.activeAction === action
       && this.activeTransient === state
-      && action.isRunning()
-      && action.time < action.getClip().duration - 0.04) return;
+      && (state === 'block' || action.isRunning() && action.time < action.getClip().duration - 0.04)) return;
     this.activeAction?.fadeOut(0.12);
     action.reset();
     action.setLoop(THREE.LoopOnce, 1);

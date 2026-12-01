@@ -9,10 +9,41 @@ import {
 } from '../actors/CharacterAssetConfig';
 import { CameraManager } from './CameraManager';
 import { createCharacterRig, type CharacterRig } from '../actors/CharacterRig';
-import { GLTFCharacterRig, type RiggedCharacterAssetConfig } from '../actors/GLTFCharacterRig';
+import {
+  GLTFCharacterRig,
+  type AttackAnimationTiming,
+  type RiggedCharacterAssetConfig,
+} from '../actors/GLTFCharacterRig';
 import { ElfMageRig } from '../actors/ElfMageRig';
 import { disposeActorModel } from '../actors/ActorGeometry';
 import { getWeaponAssetConfig } from './WeaponConfig';
+
+function parseRetargetedClips(value: unknown): THREE.AnimationClip[] {
+  if (!value || typeof value !== 'object') throw new Error('The Knight animation library is not a JSON object.');
+  const payload = value as Record<string, unknown>;
+  if (payload.source !== 'Quaternius Universal Animation Library' || payload.license !== 'CC0-1.0') {
+    throw new Error('The Knight animation library source or license does not match the reviewed CC0 asset.');
+  }
+  if (!Array.isArray(payload.clips) || payload.clips.length === 0) {
+    throw new Error('The Knight animation library does not contain any clips.');
+  }
+  const clips = payload.clips.map((value) => {
+    if (!value || typeof value !== 'object') throw new Error('The Knight animation library contains an invalid clip.');
+    const clip = value as Record<string, unknown>;
+    if (typeof clip.name !== 'string'
+      || typeof clip.duration !== 'number'
+      || typeof clip.uuid !== 'string'
+      || typeof clip.blendMode !== 'number'
+      || !Array.isArray(clip.tracks)) {
+      throw new Error('The Knight animation library contains a clip with invalid metadata or tracks.');
+    }
+    return THREE.AnimationClip.parse(clip as unknown as Parameters<typeof THREE.AnimationClip.parse>[0]);
+  });
+  if (new Set(clips.map((clip) => clip.name)).size !== clips.length) {
+    throw new Error('The Knight animation library contains duplicate clip names.');
+  }
+  return clips;
+}
 
 export class Player {
   readonly model = new THREE.Group();
@@ -26,6 +57,7 @@ export class Player {
   blocking = false;
   private verticalSpeed = 0;
   private attackPending = false;
+  private heavyAttackPending = false;
   private damagePending = false;
   private readonly capsuleRadius: number;
   private readonly capsuleHalfHeight: number;
@@ -44,6 +76,8 @@ export class Player {
   private attackEffectRemaining = 0;
   private attackEffectDuration = 0.42;
   private attackSequence = 0;
+  private attackTimings: RiggedCharacterAssetConfig['attackTimings'];
+  private hitReactionRemaining = 0;
   private spellCastRemaining = 0;
   private readonly spellCastDuration = 0.58;
   private dodgeRemaining = 0;
@@ -217,6 +251,8 @@ export class Player {
 
   startDodge(move: { x: number; y: number }, cameraYaw: number): boolean {
     if (this.dodgeRemaining > 0 || this.spellCastRemaining > 0 || this.stamina < 18) return false;
+    this.blocking = false;
+    this.attackEffectRemaining = 0;
     const forward = new THREE.Vector3(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw));
     const right = new THREE.Vector3(Math.cos(cameraYaw), 0, -Math.sin(cameraYaw));
     this.dodgeDirection.copy(forward).multiplyScalar(-move.y).add(right.multiplyScalar(move.x));
@@ -243,13 +279,39 @@ export class Player {
       return;
     }
 
+    let runtimeConfig = config;
+    let additionalClips: THREE.AnimationClip[] = [];
+    if (config.animationLibraryPath) {
+      try {
+        const response = await fetch(assets.resolveAssetUrl(config.animationLibraryPath));
+        if (!response.ok) {
+          throw new Error(`Could not load Knight animation library: HTTP ${response.status}.`);
+        }
+        additionalClips = parseRetargetedClips(await response.json() as unknown);
+      } catch (error) {
+        console.warn(
+          `Using the original Knight animation set because "${config.animationLibraryPath}" could not be loaded.`,
+          error,
+        );
+        runtimeConfig = {
+          ...config,
+          animations: config.fallbackAnimations ?? {},
+          attackTimings: undefined,
+        };
+      }
+    }
+    if (this.disposed) {
+      assets.releaseModel(loaded.scene);
+      return;
+    }
+
     let importedRig: GLTFCharacterRig;
     try {
-      const weaponSocketName = config.weaponSocketName ?? 'WeaponSocket';
+      const weaponSocketName = runtimeConfig.weaponSocketName ?? 'WeaponSocket';
       if (!(loaded.scene.getObjectByName(weaponSocketName) instanceof THREE.Bone)) {
         throw new Error(`The weapon socket "${weaponSocketName}" is not a bone in the character model.`);
       }
-      importedRig = new GLTFCharacterRig(loaded, config, assets);
+      importedRig = new GLTFCharacterRig(loaded, runtimeConfig, assets, additionalClips);
     } catch (error) {
       assets.releaseModel(loaded.scene);
       this.visualRig.model.visible = true;
@@ -258,16 +320,17 @@ export class Player {
     }
 
     const previousRig = this.visualRig;
-    this.weaponSocketName = config.weaponSocketName ?? 'WeaponSocket';
+    this.attackTimings = runtimeConfig.attackTimings;
+    this.weaponSocketName = runtimeConfig.weaponSocketName ?? 'WeaponSocket';
     this.attackTrail.removeFromParent();
-    const weaponSocket = importedRig.model.getObjectByName(config.weaponSocketName ?? 'WeaponSocket');
-    if (!weaponSocket) throw new Error(`The weapon socket "${config.weaponSocketName ?? 'WeaponSocket'}" disappeared after rig setup.`);
+    const weaponSocket = importedRig.model.getObjectByName(runtimeConfig.weaponSocketName ?? 'WeaponSocket');
+    if (!weaponSocket) throw new Error(`The weapon socket "${runtimeConfig.weaponSocketName ?? 'WeaponSocket'}" disappeared after rig setup.`);
     weaponSocket.add(this.attackTrail);
     this.model.remove(previousRig.model);
     this.visualRig = importedRig;
     this.model.add(importedRig.model);
-    this.captureDefaultWeaponParts(importedRig.model, config.weaponSocketName ?? 'WeaponSocket');
-    this.mountThirdPersonWeapon(importedRig.model, config.weaponSocketName ?? 'WeaponSocket');
+    this.captureDefaultWeaponParts(importedRig.model, runtimeConfig.weaponSocketName ?? 'WeaponSocket');
+    this.mountThirdPersonWeapon(importedRig.model, runtimeConfig.weaponSocketName ?? 'WeaponSocket');
     if (previousRig.dispose) previousRig.dispose();
     else disposeActorModel(previousRig.model);
   }
@@ -567,12 +630,15 @@ export class Player {
       this.attackSequence,
       this.spellCastRemaining > 0,
       this.dodgeRemaining > 0,
+      this.heavyAttackPending,
     );
     this.attackPending = false;
+    this.heavyAttackPending = false;
     this.damagePending = false;
     this.spellCastRemaining = Math.max(0, this.spellCastRemaining - delta);
     this.dodgeRemaining = Math.max(0, this.dodgeRemaining - delta);
     this.attackEffectRemaining = Math.max(0, this.attackEffectRemaining - delta);
+    this.hitReactionRemaining = Math.max(0, this.hitReactionRemaining - delta);
     const activeTrail = this.attackEffectRemaining > 0;
     const firstPerson = this.cameraManager.mode === 'first-person';
     this.firstPersonWeapon.visible = firstPerson;
@@ -662,10 +728,12 @@ export class Player {
     this.cameraManager.update(this.model, look.x, look.y, delta, 0.003, raceCameraHeight.eye, raceCameraHeight.target);
   }
 
-  attackAnimation(sequence = 0): number {
+  attackAnimation(sequence = 0, type: 'light' | 'heavy' = 'light'): AttackAnimationTiming {
     this.attackSequence = sequence % 3;
     this.attackPending = true;
-    this.attackEffectDuration = PLAYER_CHARACTER_ASSETS[this.character.race]?.attackDurations?.[this.attackSequence] ?? 0.42;
+    this.heavyAttackPending = type === 'heavy';
+    const timing = this.attackTimings?.[type]?.[this.attackSequence];
+    this.attackEffectDuration = timing?.duration ?? 0.42;
     this.attackEffectRemaining = this.attackEffectDuration;
     this.attackTrailMaterial.color.setHex([0xffd66b, 0xff9d55, 0x9fe8ff][this.attackSequence]);
     this.attackTrail.scale.setScalar(1);
@@ -674,7 +742,28 @@ export class Player {
     this.firstPersonAttackTrail.rotation.z = -1.08;
     this.attackTrail.visible = this.cameraManager.mode !== 'first-person';
     this.firstPersonAttackTrail.visible = this.cameraManager.mode === 'first-person';
-    return this.attackEffectDuration * 0.44;
+    return timing ?? {
+      duration: this.attackEffectDuration,
+      hitStart: this.attackEffectDuration * 0.44,
+      hitEnd: this.attackEffectDuration * 0.44 + 0.04,
+      damageMultiplier: type === 'heavy' ? 1.5 : 1,
+    };
+  }
+
+  get supportsHeavyAttack(): boolean {
+    return (this.attackTimings?.heavy?.length ?? 0) > 0;
+  }
+
+  get canStartAttack(): boolean {
+    return this.health > 0
+      && !this.blocking
+      && this.dodgeRemaining <= 0
+      && this.spellCastRemaining <= 0
+      && this.hitReactionRemaining <= 0;
+  }
+
+  get isHitReacting(): boolean {
+    return this.hitReactionRemaining > 0;
   }
 
   takeDamage(amount: number): void {
@@ -682,6 +771,7 @@ export class Player {
     const damage = Math.max(1, amount * (this.blocking ? 0.3 : 1) * (1 - mitigation));
     this.health = Math.max(0, this.health - damage);
     this.damagePending = true;
+    this.hitReactionRemaining = PLAYER_CHARACTER_ASSETS[this.character.race]?.hitReactionDuration ?? 0.35;
   }
 
   restore(position = new THREE.Vector3(0, 0, 13)): void {
@@ -691,6 +781,7 @@ export class Player {
     this.teleport(position);
     this.model.rotation.z = 0;
     this.attackEffectRemaining = 0;
+    this.hitReactionRemaining = 0;
     this.attackTrail.visible = false;
     this.firstPersonAttackTrail.visible = false;
   }

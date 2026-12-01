@@ -306,7 +306,7 @@ button { color: inherit; }
   .joystick { position: relative; display: block; width: 98px; height: 98px; flex: 0 0 auto; margin: 0 0 2px; border: 1px solid rgba(239, 230, 195, .48); border-radius: 50%; background: rgba(10, 19, 13, .52); pointer-events: auto; touch-action: none; }
   .joystick::before { position: absolute; inset: 15px; border: 1px solid rgba(239, 230, 195, .2); border-radius: 50%; content: ''; }
   .joystick span { position: absolute; top: 50%; left: 50%; width: 37px; height: 37px; transform: translate(-50%, -50%); border: 1px solid rgba(239, 230, 195, .58); border-radius: 50%; background: rgba(207, 183, 117, .34); box-shadow: 0 2px 8px #0006; }
-  .touch-actions { display: grid; grid-template-columns: repeat(3, 44px); grid-template-rows: repeat(3, 44px); gap: 4px; pointer-events: auto; }
+  .touch-actions { display: grid; grid-template-columns: repeat(4, 44px); grid-template-rows: repeat(3, 44px); gap: 4px; pointer-events: auto; }
   .touch-actions button[data-action="sprint"] { grid-column: 2; }
   .touch-actions button { display: flex; min-width: 44px; min-height: 44px; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 2px; border: 1px solid rgba(239, 230, 195, .45); background: rgba(10, 19, 13, .76); color: #f1ead8; cursor: pointer; touch-action: none; backdrop-filter: blur(5px); }
   .touch-actions button > span { color: #d8c17d; font-size: 14px; line-height: 1; }
@@ -336,7 +336,7 @@ button { color: inherit; }
   .player-status { width: min(250px, calc(100vw - 78px)); }
   .touch-controls { padding-right: 9px; padding-left: 9px; }
   .joystick { width: 88px; height: 88px; }
-  .touch-actions { grid-template-columns: repeat(3, 44px); grid-template-rows: repeat(3, 44px); gap: 3px; }
+  .touch-actions { grid-template-columns: repeat(4, 44px); grid-template-rows: repeat(3, 44px); gap: 3px; }
   .touch-actions button { min-width: 44px; min-height: 44px; }
   .interaction-prompt { bottom: calc(16px + env(safe-area-inset-bottom) + 140px); }
   .attribute-grid { gap: 6px; }

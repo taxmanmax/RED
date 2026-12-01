@@ -16,6 +16,7 @@ export interface CharacterRig {
     attackSequence?: number,
     casting?: boolean,
     dodging?: boolean,
+    heavyAttacking?: boolean,
   ): void;
   dispose?(): void;
 }

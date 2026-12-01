@@ -8,6 +8,7 @@ export interface UIActions {
   preview: (race: Race) => void;
   continue: () => void;
   attack: () => void;
+  heavyAttack: () => void;
   jump: () => void;
   interact: () => void;
   spirit: () => void;
@@ -276,6 +277,9 @@ export class UI {
       case 'attack':
         this.actions.attack();
         break;
+      case 'heavy-attack':
+        this.actions.heavyAttack();
+        break;
       case 'jump':
         this.actions.jump();
         break;
@@ -394,7 +398,7 @@ export class UI {
         <small id="boss-health-value"></small>
       </section>
       <div class="interaction-prompt" id="interaction-prompt" role="status" aria-live="polite"></div>
-      <div class="desktop-hints"><span>WASD MOVE</span><span>SHIFT SPRINT</span><span>SPACE JUMP</span><span>CLICK ATTACK</span><span>E USE</span><span>Q SPIRIT</span><span>C DODGE</span><span>R SPELL</span></div>
+      <div class="desktop-hints"><span>WASD MOVE</span><span>SHIFT SPRINT</span><span>SPACE JUMP</span><span>CLICK ATTACK</span><span>F / RIGHT CLICK HEAVY</span><span>E USE</span><span>Q SPIRIT</span><span>C DODGE</span><span>R SPELL</span></div>
       <div class="touch-controls">
         <div class="joystick" role="application" aria-label="Touch movement joystick"><span></span></div>
         <div class="touch-actions">
@@ -405,6 +409,7 @@ export class UI {
           <button type="button" data-action="spirit" aria-label="Use spirit ability"><span aria-hidden="true">✧</span><small>SPIRIT</small></button>
           <button type="button" data-action="cast" aria-label="Cast arcane spell"><span aria-hidden="true">✦</span><small>CAST</small></button>
           <button type="button" data-action="attack" class="attack-button" aria-label="Attack"><span aria-hidden="true">⚔</span><small>ATTACK</small></button>
+          <button type="button" data-action="heavy-attack" aria-label="Heavy attack"><span aria-hidden="true">⚔</span><small>HEAVY</small></button>
           <button type="button" data-action="interact" aria-label="Use or interact"><span aria-hidden="true">◇</span><small>USE</small></button>
           <button type="button" data-action="sprint" aria-label="Hold sprint"><span aria-hidden="true">»</span><small>RUN</small></button>
         </div>

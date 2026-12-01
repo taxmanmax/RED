@@ -11,6 +11,7 @@ export class InputManager {
   private readonly touchStart = new Map<number, { x: number; y: number }>();
   private readonly touchActionListeners = new Map<HTMLElement, (event: PointerEvent) => void>();
   attackPressed = false;
+  heavyAttackPressed = false;
   jumpPressed = false;
   blockHeld = false;
   interactPressed = false;
@@ -25,6 +26,7 @@ export class InputManager {
     this.keys.add(event.code);
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) event.preventDefault();
     if (event.code === 'Space') this.jumpPressed = true;
+    if (event.code === 'KeyF' && !event.repeat) this.heavyAttackPressed = true;
     if (event.code === 'KeyE') this.interactPressed = true;
     if (event.code === 'KeyQ') this.spiritPressed = true;
     if (event.code === 'KeyR') this.castPressed = true;

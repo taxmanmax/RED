@@ -31,9 +31,11 @@ interface HitEffect {
 interface PendingAttack {
   target: Creature;
   damage: number;
-  direction: THREE.Vector3;
   sequence: number;
-  remaining: number;
+  heavy: boolean;
+  elapsed: number;
+  hitStart: number;
+  hitEnd: number;
 }
 
 interface PendingSpell {
@@ -69,6 +71,7 @@ export class Game {
   private frostSlowRemaining = 0;
   private comboStep = 0;
   private comboWindow = 0;
+  private comboHeavy = false;
   private pendingAttack: PendingAttack | null = null;
   private readonly hitEffects: HitEffect[] = [];
   private respawnTimer = 0;
@@ -82,6 +85,8 @@ export class Game {
   private readonly onCanvasPointerDown = (event: PointerEvent): void => {
     if (event.pointerType === 'mouse' && event.button === 0 && this.playing) {
       this.input.attackPressed = true;
+    } else if (event.pointerType === 'mouse' && event.button === 2 && this.playing) {
+      this.input.heavyAttackPressed = true;
     }
   };
   private readonly onCanvasContextMenu = (event: MouseEvent): void => { event.preventDefault(); };
@@ -107,6 +112,7 @@ export class Game {
       preview: (race) => this.showMenuPreview(race),
       continue: () => this.continueCharacter(),
       attack: () => { this.input.attackPressed = true; },
+      heavyAttack: () => { this.input.heavyAttackPressed = true; },
       jump: () => { this.input.jumpPressed = true; },
       interact: () => { this.input.interactPressed = true; },
       spirit: () => { this.input.spiritPressed = true; },
@@ -257,7 +263,10 @@ export class Game {
     this.attackCooldown = Math.max(0, this.attackCooldown - delta);
     this.comboWindow = Math.max(0, this.comboWindow - delta);
     this.arcaneCooldown = Math.max(0, this.arcaneCooldown - delta);
-    if (this.comboWindow === 0) this.comboStep = 0;
+    if (this.comboWindow === 0) {
+      this.comboStep = 0;
+      this.comboHeavy = false;
+    }
     this.respawnTimer = Math.max(0, this.respawnTimer - delta);
     this.autoSaveTimer += delta;
     const look = this.input.takeLookDelta();
@@ -271,7 +280,12 @@ export class Game {
     player.blocking = this.blockTouch || this.input.isDown('KeyB');
     const movement = this.input.move();
     const sprinting = this.sprintTouch || this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight');
-    if (this.input.dodgePressed) player.startDodge(movement, player.cameraManager.yaw);
+    if (this.input.dodgePressed && player.startDodge(movement, player.cameraManager.yaw)) {
+      this.pendingAttack = null;
+      this.attackCooldown = 0;
+      this.comboWindow = 0;
+      this.comboStep = 0;
+    }
     this.input.dodgePressed = false;
     player.update(delta, movement, player.cameraManager.yaw, sprinting, this.input.jumpPressed, look);
     this.input.jumpPressed = false;
@@ -301,6 +315,7 @@ export class Game {
       const message = this.pendingBossReturn;
       this.pendingBossReturn = null;
       this.input.attackPressed = false;
+      this.input.heavyAttackPressed = false;
       this.input.interactPressed = false;
       this.input.spiritPressed = false;
       this.input.castPressed = false;
@@ -311,11 +326,13 @@ export class Game {
       this.ui.toastMessage(message);
       return;
     }
-    if (this.input.attackPressed) this.performAttack();
+    if (this.input.heavyAttackPressed) this.performAttack(true);
+    else if (this.input.attackPressed) this.performAttack(false);
     if (this.input.interactPressed) this.interact();
     if (this.input.spiritPressed) this.toggleSpirit();
     if (this.input.inventoryPressed) this.toggleInventory();
     this.input.attackPressed = false;
+    this.input.heavyAttackPressed = false;
     this.input.interactPressed = false;
     this.input.spiritPressed = false;
     this.input.inventoryPressed = false;
@@ -362,14 +379,23 @@ export class Game {
     }
   }
 
-  private performAttack(): void {
+  private performAttack(heavy: boolean): void {
     const player = this.player!;
-    if (this.attackCooldown > 0) return;
+    if (!player.canStartAttack || this.attackCooldown > 0) return;
+    if (heavy && !player.supportsHeavyAttack) {
+      this.ui.toastMessage('Heavy attacks are available when the Knight animation set is ready.');
+      return;
+    }
+    if (this.comboHeavy !== heavy) {
+      this.comboStep = 0;
+      this.comboWindow = 0;
+      this.comboHeavy = heavy;
+    }
     const sequence = this.comboWindow > 0 ? (this.comboStep + 1) % 3 : 0;
     this.comboStep = sequence;
     this.comboWindow = 1.15;
-    this.attackCooldown = sequence === 2 ? 0.58 : 0.34;
-    const impactDelay = player.attackAnimation(sequence);
+    const timing = player.attackAnimation(sequence, heavy ? 'heavy' : 'light');
+    this.attackCooldown = timing.duration + 0.08;
     const forward = new THREE.Vector3(-Math.sin(player.cameraManager.yaw), 0, -Math.cos(player.cameraManager.yaw));
     const target = this.creatures!.creatures
       .filter((creature) => creature.mood !== 'dead' && creature.mood !== 'tamed')
@@ -389,13 +415,16 @@ export class Game {
       return;
     }
     const damage = ([16, 20, 28][sequence] + player.attributes.strength * 0.65)
+      * timing.damageMultiplier
       * getWeaponDamageMultiplier(player.character.equipment);
     this.pendingAttack = {
       target: target.creature,
       damage,
-      direction: this.getMeleeHitDirection(target.creature)!,
       sequence,
-      remaining: impactDelay,
+      heavy,
+      elapsed: 0,
+      hitStart: timing.hitStart,
+      hitEnd: timing.hitEnd,
     };
   }
 
@@ -528,9 +557,19 @@ export class Game {
 
   private updatePendingAttack(delta: number): void {
     if (!this.pendingAttack) return;
-    this.pendingAttack.remaining -= delta;
-    if (this.pendingAttack.remaining > 0) return;
     const attack = this.pendingAttack;
+    const player = this.player;
+    if (!player || player.blocking || player.isDodging || player.isHitReacting || player.health <= 0) {
+      this.pendingAttack = null;
+      return;
+    }
+    const previousElapsed = attack.elapsed;
+    attack.elapsed += delta;
+    const reachedContactWindow = attack.elapsed >= attack.hitStart && previousElapsed <= attack.hitEnd;
+    if (!reachedContactWindow) {
+      if (attack.elapsed > attack.hitEnd) this.pendingAttack = null;
+      return;
+    }
     this.pendingAttack = null;
     if (attack.target.mood === 'dead' || attack.target.mood === 'tamed') return;
     const direction = this.getMeleeHitDirection(attack.target);
@@ -544,7 +583,7 @@ export class Game {
       attack.sequence,
     );
     this.ui.toastMessage(
-      `Combo ${attack.sequence + 1}/3 · ${attack.target.displayName} · ${Math.ceil(attack.damage)} damage`,
+      `${attack.heavy ? 'Heavy' : 'Light'} combo ${attack.sequence + 1}/3 · ${attack.target.displayName} · ${Math.ceil(attack.damage)} damage`,
     );
   }
 
